@@ -96,7 +96,7 @@ class Rig:
         execute = next(n for n in follow.body if getattr(n, 'name', '') == 'run_session')
         execute.name = 'execute'
         node.body = [n for n in node.body if getattr(n, 'name', '') != 'execute'] + [execute]
-        names = {'execute','solution_report_due','goal','check','startup_input_ready','wait','begin_stop','stop','stop_pending','execution_revision','cleanup_event'}
+        names = {'execute','solution_report_due','start','check','startup_input_ready','wait','begin_stop','stop','stop_pending','execution_revision','cleanup_event'}
         methods = [n for n in node.body if getattr(n,'name','') in names]
         namespace = dict(time=S(monotonic=lambda:self.steady),json=json,math=__import__('math'),
             __name__='bindu_runtime.bimanual_tool_node',__package__='bindu_runtime',
@@ -110,8 +110,6 @@ class Rig:
             seconds=lambda x:x,stamp=lambda x:x,MODE_STATE_MAX_AGE=.5,
             AcceptedReference=Reference,BimanualSession=BimanualSession,
             ToolPoseSession=ToolPoseSession,IndependentArmsSession=IndependentArmsSession,ToolPause=ToolPause,
-            TeleopAction=S(Result=lambda **kw:S(**kw),Feedback=lambda **kw:S(**kw)),
-            GoalResponse=S(ACCEPT='ACCEPT',REJECT='REJECT'),
             MotionCommand=self.motion_command,SubmitMotion=S(Request=lambda **kw:S(**kw)),
             Lease=S(Request=lambda **kw:S(**kw)),ControlExecution=S(Request=lambda **kw:S(**kw)),
             joints_at_rest=lambda joints,names,tol:all(abs(v)<=tol for v in joints.velocity))
@@ -140,17 +138,21 @@ class Rig:
         node.busy=True
         node.stop_unconfirmed=False
         node.execution_instance_id=''
+        node.execution_epoch=0
+        node.stop_evidence=None
+        node.cancel_requested=False
         node.event=lambda *args:self.events.append(args)
         node.now=lambda:self.clock
         node.pause=self.pause
         node.lease_client=S(call_async=self.lease)
         node.control_client=S(call_async=self.hold)
         node.submit_client=S(call_async=self.submit)
-        self.goal=S(is_cancel_requested=False,request=S(task_id='transaction',duration=.9,
-            resource_group='bimanual_tool'),publish_feedback=Mock(),succeed=Mock(),canceled=Mock(),abort=Mock())
+        self.task_id,self.duration,self.feedback='transaction',.9,Mock()
         for client in (node.lease_client,node.control_client,node.submit_client):
             client.service_is_ready=lambda:True
         self.update()
+        node.busy=False
+        assert node.start(self.task_id, node.mode_state.mode, self.duration)
 
     def frame(self,seq,grip,*,source='headset',stamp=None,clutch=0):
         poses=[np.eye(4),np.eye(4)];poses[1][1,3]=.4
@@ -262,7 +264,7 @@ class Rig:
                 elif self.transition=='release':self.node.frames=self.frame(self.step,0.,clutch=1)
                 elif self.transition=='restart':self.node.state.instance_id='restarted-executor'
                 elif self.transition=='unordered':self.node.frames=self.frame(self.step,1.,stamp=first_at-.01)
-                elif self.transition=='cancel':self.goal.is_cancel_requested=True
+                elif self.transition=='cancel':self.node.cancel_requested=True
                 elif self.transition in ('one_arm_offline','stale_and_restart'):
                     self.node.frames['right']=replace(self.node.frames['right'],stamp=first_at-.3)
                     if self.transition=='stale_and_restart':self.node.state.instance_id='new-executor'
@@ -280,7 +282,7 @@ class Rig:
         await asyncio.sleep(0)
 
     async def run(self):
-        return await self.node.execute(self.goal)
+        return await self.node.execute(self.task_id, self.duration, feedback=self.feedback)
 
 
 class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
@@ -289,11 +291,11 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
         rig = Rig(control_step=.005, steady_step=.005)
         rig.node.detailed_diagnostics = False
         rig.node.next_solution_report = 0.
-        result = await rig.node.execute(rig.goal)
+        result = await rig.run()
         self.assertTrue(result.success, result.code)
         reports = [event for event in rig.events if event[0] == 'BIMANUAL_QP_RESULT']
         self.assertGreater(len(rig.commands), len(reports))
-        self.assertLessEqual(rig.goal.publish_feedback.call_count, 15)
+        self.assertLessEqual(rig.feedback.call_count, 15)
 
     async def test_restart_waits_for_new_pair_instead_of_consuming_old_stop_projection(self):
         rig=Rig();original=rig.update
@@ -365,12 +367,12 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
         for identity in ('executor','replacement'):
             rig.update()
             rig.node.state.instance_id=identity
-            self.assertEqual(rig.node.goal(rig.goal.request),'REJECT')
+            self.assertEqual(rig.node.start(rig.task_id, rig.node.mode_state.mode, rig.duration),False)
             with self.assertRaisesRegex(RuntimeError,'STOP_UNCONFIRMED'):
                 rig.node.check(require_input=False)
         lost[0][0].set_result(lost[0][1])
         rig.update()
-        self.assertEqual(rig.node.goal(rig.goal.request),'REJECT')
+        self.assertEqual(rig.node.start(rig.task_id, rig.node.mode_state.mode, rig.duration),False)
         self.assertEqual(len(rig.commands),count)
 
     async def test_grasp_rejection_logs_quantitative_evidence_and_can_reengage_after_stop(self):
@@ -392,8 +394,8 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(e[0]=='BIMANUAL_SOLVE_DEFERRED' for e in rig.events))
         self.assertFalse(rig.engine.lease_id)
         rig.step=0;rig.update()
-        self.assertEqual(rig.node.goal(rig.goal.request),'ACCEPT')
-        rig.goal.request.duration=.3
+        self.assertEqual(rig.node.start(rig.task_id, rig.node.mode_state.mode, rig.duration),True)
+        rig.duration=.3
         result=await rig.run()
         self.assertTrue(result.success,result.code)
         self.assertEqual(rig.releases,2)
@@ -404,8 +406,8 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.success,result.code)
         self.assertFalse(rig.node.stop_unconfirmed)
         rig.step=0;rig.update()
-        self.assertEqual(rig.node.goal(rig.goal.request),'ACCEPT')
-        rig.goal.request.duration=.3
+        self.assertEqual(rig.node.start(rig.task_id, rig.node.mode_state.mode, rig.duration),True)
+        rig.duration=.3
         result=await rig.run()
         self.assertTrue(result.success,result.code)
         self.assertEqual(len(rig.references),2)
@@ -447,17 +449,17 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
         while rig.engine.lease_id:await rig.pause()
         # Expiry alone cannot settle an unknown RPC.
         self.assertTrue(rig.node.stop_unconfirmed)
-        self.assertEqual(rig.node.goal(rig.goal.request),'REJECT')
+        self.assertEqual(rig.node.start(rig.task_id, rig.node.mode_state.mode, rig.duration),False)
         self.assertTrue(any(e[0]=='BIMANUAL_LEASE_UNCONFIRMED' for e in rig.events))
         self.assertFalse(pending[0][0].cancelled())
         pending[0][0].set_result(pending[0][1])
         rig.update()
         self.assertTrue(rig.node.stop_unconfirmed)
-        self.assertEqual(rig.node.goal(rig.goal.request),'REJECT')
+        self.assertEqual(rig.node.start(rig.task_id, rig.node.mode_state.mode, rig.duration),False)
 
     async def test_deferral_end_diagnostic_failure_cannot_prevent_release(self):
         rig=Rig(solve_errors=['BIMANUAL_QP_DEFERRED']*100)
-        rig.goal.request.duration=.12
+        rig.duration=.12
         original_event=rig.node.event
         def event(name,*args):
             if name=='BIMANUAL_SOLVE_DEFERRED_END':
@@ -494,7 +496,7 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('STOP_UNCONFIRMED',result.code)
                 self.assertTrue(rig.node.stop_unconfirmed)
                 self.assertFalse(rig.node.busy)
-                self.assertEqual(rig.node.goal(rig.goal.request),'REJECT')
+                self.assertEqual(rig.node.start(rig.task_id, rig.node.mode_state.mode, rig.duration),False)
                 self.assertIn('BIMANUAL_STOP_UNCONFIRMED',rig.node.diagnostic_error)
                 self.assertIn('INJECTED_STOP_LOG_FAILURE',rig.node.diagnostic_error)
                 logger.warning.assert_called_once()
@@ -534,7 +536,7 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
                     self.assertIn('STOP_UNCONFIRMED',result.code)
                     self.assertTrue(rig.node.stop_unconfirmed)
                     self.assertFalse(rig.node.busy)
-                    self.assertEqual(rig.node.goal(rig.goal.request),'REJECT')
+                    self.assertEqual(rig.node.start(rig.task_id, rig.node.mode_state.mode, rig.duration),False)
 
     async def test_ended_diagnostic_failure_cannot_leave_action_busy(self):
         rig=Rig()
@@ -567,7 +569,7 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(rig.node.busy)
         diagnostic=json.loads(next(e[1] for e in rig.events if e[0]=='BIMANUAL_STOP_UNCONFIRMED'))
         self.assertEqual(diagnostic['reason'],'INJECTED_RELEASE_TRANSPORT_FAILURE')
-        self.assertEqual(rig.node.goal(rig.goal.request),'REJECT')
+        self.assertEqual(rig.node.start(rig.task_id, rig.node.mode_state.mode, rig.duration),False)
 
     async def test_acquire_dispatch_error_cannot_claim_stopped(self):
         rig=Rig()
@@ -580,7 +582,7 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.code,'INJECTED_ACQUIRE_TRANSPORT_FAILURE:STOP_UNCONFIRMED')
         self.assertEqual(rig.commands,[])
         self.assertTrue(rig.node.stop_unconfirmed)
-        self.assertEqual(rig.node.goal(rig.goal.request),'REJECT')
+        self.assertEqual(rig.node.start(rig.task_id, rig.node.mode_state.mode, rig.duration),False)
 
     async def test_replaced_instance_during_acquire_never_bootstraps_or_confirms(self):
         rig=Rig()
@@ -617,7 +619,7 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
         original_pause=rig.pause
         async def pause():
             await original_pause()
-            if any(e[0]=='BIMANUAL_CAPTURED' for e in rig.events):rig.goal.is_cancel_requested=True
+            if any(e[0]=='BIMANUAL_CAPTURED' for e in rig.events):rig.node.cancel_requested=True
         rig.node.pause=pause
         await rig.run()
         self.assertEqual(captures[0][1],held)
@@ -690,7 +692,7 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
                 header=S(stamp=S(sec=int(at),nanosec=round((at-int(at))*1e9))))
             if rig.commands:
                 s.joints.position[s.joints.name.index('r')]=.155
-            if len(rig.commands)>=2:rig.goal.is_cancel_requested=True
+            if len(rig.commands)>=2:rig.node.cancel_requested=True
         def solve(operation,token,feedback,target,**kwargs):
             if operation=='solve':samples.append(kwargs.get('execution_reference'))
             return original_solve(operation,token,feedback,target,**kwargs)
@@ -719,7 +721,7 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
                     if rig.commands:positions[axis]=offset
                     rig.node.state.reference=S(name=list(rig.node.names),position=positions,
                         header=S(stamp=S(sec=int(at),nanosec=round((at-int(at))*1e9))))
-                    if len(rig.commands)>=2:rig.goal.is_cancel_requested=True
+                    if len(rig.commands)>=2:rig.node.cancel_requested=True
                 rig.update=update
                 result=await rig.run()
                 if allowed:
@@ -746,7 +748,7 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
             rig.node.state.reference=S(name=list(rig.engine.reference_names) if sample else [],
                 position=list(sample.q) if sample else [],
                 header=S(stamp=S(sec=int(at),nanosec=round((at-int(at))*1e9))))
-            if len(rig.commands)>=2:rig.goal.is_cancel_requested=True
+            if len(rig.commands)>=2:rig.node.cancel_requested=True
         rig.update=update
         return rig
 
@@ -962,7 +964,7 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
     async def test_recorded_input_delivery_gap_stops_and_does_not_replay_intent(self):
         fixture=json.loads((Path(__file__).resolve().parents[2]/'tests/config/teleoperation/snowbot_input_gap.json').read_text())
         rig=Rig(drop=True,input_gap=True,delivery_gap=fixture['gap_s'])
-        rig.goal.request.duration=3.
+        rig.duration=3.
         result=await rig.run()
         self.assertFalse(result.success)
         self.assertEqual(rig.references[0].commits,[])
@@ -992,12 +994,13 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rig.references[0].commits,[])
         rig.futures[0].set_result(S(accepted=True,revision=1))
         rig.drop=False;rig.step=0
-        rig.node.pause_control=ToolPause();rig.node.busy=True
+        rig.node.busy=False
         rig.node.mode_state.generation+=1
         rig.node.mode_state.changed_at=rig.clock-.01
         rig.update()
         measured=tuple(rig.engine.feedback.positions[n] for n in rig.node.names)
-        rig.goal.request.duration=.4
+        rig.duration=.4
+        self.assertTrue(rig.node.start(rig.task_id, rig.node.mode_state.mode, rig.duration))
         result=await rig.run()
         self.assertTrue(result.success,result.code)
         self.assertEqual(rig.references[1].captures[0][0],measured)

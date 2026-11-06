@@ -20,18 +20,19 @@ class WorkerReceiptTests(unittest.TestCase):
             worker=SimpleNamespace(reset_grasp_reference=Mock()),preflight_token=-3,
             preflight_status='ready',preflight_mode='bimanual_tool',preflight_grasp='right_axial')
         for instance,epoch in (('previous',4),('execution',3),('execution',5)):
-            reply=scope['reset_grasp_reference'](owner,SimpleNamespace(execution_instance_id=instance,epoch=epoch),SimpleNamespace())
-            self.assertFalse(reply.ok)
+            with self.assertRaises(RuntimeError):
+                scope['reset_grasp_reference'](owner,instance,epoch)
         owner.worker.reset_grasp_reference.assert_not_called()
-        request=SimpleNamespace(execution_instance_id='execution',epoch=4)
         owner.busy=True
-        self.assertFalse(scope['reset_grasp_reference'](owner,request,SimpleNamespace()).ok)
+        with self.assertRaises(RuntimeError):
+            scope['reset_grasp_reference'](owner,'execution',4)
         owner.busy=False
-        self.assertTrue(scope['reset_grasp_reference'](owner,request,SimpleNamespace()).ok)
+        scope['reset_grasp_reference'](owner,'execution',4)
         self.assertEqual(owner.preflight_status,'')
         self.assertEqual(owner.preflight_token,-4)
         owner.state.lease_epoch=6
-        self.assertFalse(scope['reset_grasp_reference'](owner,request,SimpleNamespace()).ok)
+        with self.assertRaises(RuntimeError):
+            scope['reset_grasp_reference'](owner,'execution',4)
         owner.worker.reset_grasp_reference.assert_called_once()
 
     def test_preparation_reference_reset_waits_for_next_admitted_request(self):
@@ -289,9 +290,8 @@ class WorkerReceiptTests(unittest.TestCase):
                         joints=SimpleNamespace(name=['joint'],position=[.8])),
                     now=lambda:10.01,cfg={'feedback_max_age':.2,'grasp_reference_source':source},axial_position_ready=lambda:False,
                     preflight_mode='',preflight_grasp='',preflight_status='',preflight_token=0)
-                reply=namespace['preflight'](owner,SimpleNamespace(),mode)
-                self.assertFalse(reply.success)
-                self.assertEqual(reply.message,'BIMANUAL_PREFLIGHT_PENDING')
+                reason=namespace['preflight'](owner,mode)
+                self.assertEqual(reason,'BIMANUAL_PREFLIGHT_PENDING')
                 owner.worker.submit.assert_called_once_with(operation,-1,{'joint':.8},grasp_mode=grasp)
 
     def test_dead_process_or_fatal_cannot_advertise_ready_or_accept_work(self):

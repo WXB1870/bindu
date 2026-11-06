@@ -9,7 +9,6 @@ import math
 import time
 from pathlib import Path
 from ament_index_python.packages import get_package_share_directory
-from rclpy.action import GoalResponse
 from std_srvs.srv import Trigger
 from rcl_interfaces.msg import ParameterDescriptor
 from bindu_contracts.teleoperation import load_tool_config, VRFrame, ToolPoseFrame
@@ -207,9 +206,13 @@ class ToolSession:
         self.frames = {}
         self.health = self.mode_state = None
         self.busy = False
+        self.cancel_requested = False
+        self.phase = "inactive"
         self.stop_unconfirmed = False
+        self.stop_evidence = None
         self.diagnostic_error = ""
         self.execution_instance_id = ""
+        self.execution_epoch = 0
         self.grasp_continuation = None
         self.pause_control = ToolPause()
         execution = execution or ExecutionClient(node)
@@ -228,45 +231,33 @@ class ToolSession:
     def close(self):
         self.worker.close()
 
-    def reset_grasp_reference(self, request, reply):
+    def reset_grasp_reference(self, instance_id, epoch):
         state = self.state
         if (
             state is None
-            or state.instance_id != request.execution_instance_id
-            or state.lease_epoch < request.epoch
+            or state.instance_id != instance_id
+            or state.lease_epoch < epoch
         ):
-            reply.ok, reply.code = False, "BIMANUAL_REFERENCE_STATE_PENDING"
-            return reply
-        if state.lease_epoch != request.epoch:
-            reply.ok, reply.code = False, "BIMANUAL_REFERENCE_SCOPE_CHANGED"
-            return reply
+            raise RuntimeError("BIMANUAL_REFERENCE_STATE_PENDING")
+        if state.lease_epoch != epoch:
+            raise RuntimeError("BIMANUAL_REFERENCE_SCOPE_CHANGED")
         if self.busy:
-            reply.ok, reply.code = False, "BIMANUAL_SESSION_ACTIVE"
-            return reply
+            raise RuntimeError("BIMANUAL_SESSION_ACTIVE")
         self.worker.reset_grasp_reference()
         self.preflight_token -= 1
         self.preflight_status = ""
         self.preflight_mode = self.preflight_grasp = None
-        reply.ok, reply.code = True, "GRASP_REFERENCE_RESET_QUEUED"
-        return reply
 
-    def request_pause(self, request, reply):
+    def request_pause(self, paused):
         if not self.busy:
-            reply.success, reply.message = False, "TOOL_SESSION_INACTIVE"
-            return reply
-        try:
-            self.pause_control.request(request.data, self.now())
-        except ValueError as exc:
-            reply.success, reply.message = False, str(exc)
-            return reply
-        reply.success = True
-        reply.message = "PAUSE_REQUESTED" if request.data else "RESUME_REQUESTED"
+            raise RuntimeError("TOOL_SESSION_INACTIVE")
+        self.pause_control.request(paused, self.now())
         event = (
             "BIMANUAL_PAUSED"
             if self.pause_control.phase == "paused"
             else (
                 "BIMANUAL_PAUSE_REQUESTED"
-                if request.data
+                if paused
                 else "BIMANUAL_RESUME_REQUESTED"
             )
         )
@@ -278,7 +269,7 @@ class ToolSession:
                 else self.pause_control.phase
             ),
         )
-        return reply
+        return "PAUSE_REQUESTED" if paused else "RESUME_REQUESTED"
 
     def on_health(self, msg):
         if msg.run_id == self.run_id and self.matches_mode(msg):
@@ -423,13 +414,7 @@ class ToolSession:
             and min(left.stamp, right.stamp) > after
         )
 
-    def ready(self, request, reply):
-        return self.preflight(reply, "bimanual_tool")
-
-    def arms_ready(self, request, reply):
-        return self.preflight(reply, "independent_arms")
-
-    def preflight(self, reply, mode):
+    def preflight(self, mode):
         reason = (
             "BIMANUAL_EXECUTION_STOP_UNCONFIRMED"
             if getattr(self, "stop_unconfirmed", False)
@@ -459,8 +444,7 @@ class ToolSession:
             )
             if self.preflight_mode != mode or self.preflight_grasp != grasp:
                 if self.worker.busy:
-                    reply.success, reply.message = False, "BIMANUAL_PREFLIGHT_PENDING"
-                    return reply
+                    return "BIMANUAL_PREFLIGHT_PENDING"
                 self.preflight_status = ""
                 self.preflight_mode = mode
                 self.preflight_grasp = grasp
@@ -490,8 +474,7 @@ class ToolSession:
                     self.preflight_status = "pending"
                     self.preflight_at = self.now()
                 reason = "BIMANUAL_PREFLIGHT_PENDING"
-        reply.success, reply.message = not bool(reason), reason or "BIMANUAL_READY"
-        return reply
+        return reason
 
     def check(self, require_input=True):
         if getattr(self, "stop_unconfirmed", False):
@@ -576,27 +559,35 @@ class ToolSession:
         ):
             raise RuntimeError("VR_PAIR_TIMEOUT")
 
-    def goal(self, request):
+    def start(self, task_id, mode, duration):
         try:
             self.check()
         except RuntimeError as exc:
-            self.event("BIMANUAL_GOAL_REJECTED", str(exc), request.task_id)
-            return GoalResponse.REJECT
+            self.event("BIMANUAL_GOAL_REJECTED", str(exc), task_id)
+            return False
         if (
             self.busy
-            or not request.task_id
-            or request.resource_group != self.mode_state.mode
-            or not math.isfinite(request.duration)
-            or not 0 < request.duration <= 3600
+            or not task_id
+            or mode != self.mode_state.mode
+            or not math.isfinite(duration)
+            or not 0 < duration <= 3600
             or not all(
                 c.service_is_ready()
                 for c in (self.lease_client, self.submit_client, self.control_client)
             )
         ):
-            return GoalResponse.REJECT
+            return False
         self.pause_control = ToolPause()
+        self.cancel_requested = False
+        self.phase = "capturing"
+        self.stop_evidence = None
+        self.execution_instance_id = self.state.instance_id
+        self.execution_epoch = self.state.lease_epoch + 1
         self.busy = True
-        return GoalResponse.ACCEPT
+        return True
+
+    def cancel(self):
+        self.cancel_requested = True
 
     async def pause(self):
         await self.yield_control()
@@ -616,7 +607,9 @@ class ToolSession:
         instance_id = self.execution_instance_id
         requested = self.now()
         deadline = time.monotonic() + self.profile.stop_timeout + 0.5
-        if release:
+        if not lease.lease_id:
+            future = None  # A rejected acquisition only needs fresh idle evidence.
+        elif release:
             future = self.lease_client.call_async(
                 Lease.Request(
                     operation="release", lease_id=lease.lease_id, epoch=lease.epoch
@@ -720,8 +713,8 @@ class ToolSession:
             future, requested, deadline, instance_id = request or self.begin_stop(
                 lease, release
             )
-            reply = await self.wait(future)
-            if not reply.ok:
+            reply = await self.wait(future) if future is not None else None
+            if reply is not None and not reply.ok:
                 # A timeout may already have revoked this lease and begun braking.
                 # Releasing that old lease fails; the measured stop is still pending.
                 if not (
@@ -755,7 +748,7 @@ class ToolSession:
                     s,
                     instance_id=instance_id,
                     epoch=expected_epoch,
-                    lease_active=not release,
+                    lease_active=bool(lease.lease_id) and not release,
                     profile_hash=self.profile.digest,
                     simulated=self.simulation,
                     requested=requested,
@@ -767,6 +760,12 @@ class ToolSession:
                         self.profile.feedback_tolerances.get("joint_velocity", 0.01),
                     ),
                 ):
+                    self.execution_epoch = expected_epoch
+                    self.stop_evidence = dict(
+                        instance_id=instance_id, epoch=expected_epoch,
+                        lease_active=bool(lease.lease_id) and not release,
+                        requested=requested, failed=False,
+                    )
                     return True
                 # Waiting for a hold suspends the session's normal renewal
                 # loop. Keep only that still-owned lease alive while braking;
@@ -852,5 +851,7 @@ class ToolSession:
             return True
         return False
 
-    async def execute(self, goal):
-        return await run_session(self, goal)
+    async def execute(self, task_id, duration, *, canceled=None, feedback=None):
+        return await run_session(
+            self, task_id, duration, canceled=canceled, feedback=feedback
+        )

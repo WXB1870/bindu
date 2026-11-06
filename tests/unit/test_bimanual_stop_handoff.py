@@ -51,21 +51,59 @@ class BimanualStopHandoff(unittest.IsolatedAsyncioTestCase):
         node=next(n for n in ast.parse(source.read_text()).body
                   if isinstance(n,ast.ClassDef) and n.name=='BimanualToolNode')
         method=next(n for n in node.body if getattr(n,'name','')=='execute')
-        namespace=dict(json=json,asdict=asdict,TeleopAction=S(Result=lambda **kw:S(**kw)))
+        namespace=dict(json=json,asdict=asdict,TeleopAction=S(Result=lambda **kw:S(**kw),Feedback=lambda **kw:S(**kw)))
         exec(compile(ast.fix_missing_locations(ast.Module(body=[method],type_ignores=[])),
                      str(source),'exec'),namespace)
         proof=LeaseRejection('original',3,'profile','DENIED')
-        for code,evidence in (('CANCELED',None),('DENIED',proof),
+        for code,evidence in (('TELEOP_SESSION_COMPLETE',None),('CANCELED',None),
+                              ('CANCELED:STOP_UNCONFIRMED',None),('DENIED',proof),
                               ('DENIED:STOP_UNCONFIRMED',proof)):
             with self.subTest(code=code):
                 result=SessionResult(simulated=True,code=code,accepted_commands=4,
-                                     lease_rejection=evidence)
+                                     success=code=='TELEOP_SESSION_COMPLETE',lease_rejection=evidence,
+                                     stop_evidence={} if code in ('CANCELED','TELEOP_SESSION_COMPLETE') else None)
                 host=S(session=S(execute=AsyncMock(return_value=result)))
-                wire=await namespace['execute'](host,object())
-                self.assertEqual((wire.success,wire.simulated,wire.accepted_commands),(False,True,4))
+                goal=S(request=S(task_id='task',duration=1.),is_cancel_requested=False,
+                       publish_feedback=Mock(),succeed=Mock(),canceled=Mock(),abort=Mock())
+                wire=await namespace['execute'](host,goal)
+                self.assertEqual((wire.success,wire.simulated,wire.accepted_commands),(result.success,True,4))
+                status='succeed' if result.success else 'canceled' if code=='CANCELED' else 'abort'
+                getattr(goal,status).assert_called_once()
+                args=host.session.execute.await_args
+                self.assertEqual(args.args,('task',1.))
+                goal.is_cancel_requested=True
+                self.assertTrue(args.kwargs['canceled']())
+                args.kwargs['feedback']('session','follow',4)
+                self.assertEqual(vars(goal.publish_feedback.call_args.args[0]),
+                                 dict(session_id='session',mode='follow',accepted_commands=4))
                 expected=code if evidence is None else 'BIMANUAL_LEASE_NOT_ACQUIRED:'+json.dumps(asdict(proof))
                 if evidence is not None and 'STOP_UNCONFIRMED' in code:expected+=':STOP_UNCONFIRMED'
                 self.assertEqual(wire.code,expected)
+
+    def test_ros_services_translate_plain_session_calls(self):
+        tree=ast.parse(SOURCE.with_name('bimanual_tool_node.py').read_text())
+        node=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='BimanualToolNode')
+        namespace=dict(GoalResponse=S(ACCEPT=1,REJECT=0))
+        methods=[n for n in node.body if getattr(n,'name','') in
+                 ('ready','reset_grasp_reference','request_pause','goal')]
+        exec(compile(ast.fix_missing_locations(ast.Module(body=methods,type_ignores=[])),
+                     str(SOURCE),'exec'),namespace)
+        session=S(preflight=Mock(return_value=''),reset_grasp_reference=Mock(),
+                  request_pause=Mock(return_value='PAUSE_REQUESTED'),start=Mock(return_value=True))
+        host=S(session=session)
+        self.assertTrue(namespace['ready'](host,None,S()).success)
+        session.preflight.return_value='BIMANUAL_PREFLIGHT_PENDING'
+        reply=namespace['ready'](host,None,S(),'independent_arms')
+        self.assertEqual((reply.success,reply.message),(False,'BIMANUAL_PREFLIGHT_PENDING'))
+        self.assertTrue(namespace['reset_grasp_reference'](host,S(execution_instance_id='original',epoch=3),S()).ok)
+        session.reset_grasp_reference.assert_called_once_with('original',3)
+        session.reset_grasp_reference.side_effect=RuntimeError('BIMANUAL_SESSION_ACTIVE')
+        self.assertFalse(namespace['reset_grasp_reference'](host,S(execution_instance_id='original',epoch=3),S()).ok)
+        self.assertEqual(namespace['request_pause'](host,S(data=True),S()).message,'PAUSE_REQUESTED')
+        session.request_pause.side_effect=ValueError('PAUSE_REJECTED')
+        self.assertFalse(namespace['request_pause'](host,S(data=False),S()).success)
+        self.assertEqual(namespace['goal'](host,S(task_id='task',resource_group='bimanual_tool',duration=1.)),1)
+        session.start.assert_called_once_with('task','bimanual_tool',1.)
 
     def setUp(self):
         self.clock = S(value=0.)
@@ -323,7 +361,7 @@ class BimanualStopHandoff(unittest.IsolatedAsyncioTestCase):
                     self.node.state = self.state(9)
                     self.node.worker_result = ('solve',41,'late')
                 self.steps = [late]
-                prefix = ast.parse('async def branch(self,lease,pending,session,reference,goal):\n'
+                prefix = ast.parse('async def branch(self,lease,pending,session,reference,task_id):\n'
                     '    accepted=0\n    submit_revision=7\n    worker_token=41\n'
                     '    awaiting="solve"\n    pending_reference=True\n'
                     '    for _ in (0,):\n        pass\n'
@@ -335,7 +373,7 @@ class BimanualStopHandoff(unittest.IsolatedAsyncioTestCase):
                 session = S(reanchor=Mock(),grasp_mode='tool',grasp_generation=1,mode='idle')
                 reference = S(reset=Mock())
                 result = await namespace['branch'](self.node,self.lease,pending,session,
-                    reference,S(request=S(task_id='test')))
+                    reference,'test')
                 self.assertEqual(result,(1,9,42,'',None,None))
                 self.assertIsNone(self.node.worker_result)
                 reference.reset.assert_called_once()
@@ -425,7 +463,7 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
         preparation=ast.parse(PICO_SOURCE.with_name('preparation.py').read_text())
         node.body=[n for n in node.body if getattr(n,'name','')!='move']+[next(n for n in preparation.body if getattr(n,'name','')=='move')]
         selected={'wait','reading','feedback','begin_stop_wait','stop_unconfirmed','stopped',
-                  'cancel_tool','release_lease','tool_feedback','follow','move'}
+                  'cancel_tool','release_lease','follow','move'}
         common=SOURCE.with_name('common.py')
         rest=next(n for n in ast.parse(common.read_text()).body
                   if isinstance(n,ast.FunctionDef) and n.name=='joints_at_rest')
@@ -452,7 +490,8 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
         n.current=Mock();n.instance_id='pico-memory'
         n.now=lambda:self.clock;n.pause=self.pause;n.event=Mock()
         n.stop_request=None;n.stop_deadline=None  # Old-source comparison only.
-        n.tool_request=None;n.tool_goal=n.tool_result=None;n.tool_phase='inactive'
+        n.tool_result=None
+        n.tool=S(execution_instance_id='original',execution_epoch=self.e.epoch)
         self.lease=S(lease_id=self.e.lease_id,epoch=self.e.epoch)
         n.lease=(self.lease,'original') if hasattr(n,'begin_stop_wait') else self.lease
         # The actual lease and control handlers operate the actual memory executor.
@@ -482,6 +521,7 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
             joints=S(name=list(fb.positions),position=list(fb.positions.values()),
                      velocity=[fb.joint_velocities[n] for n in fb.positions]))
         data.update(self.overrides);self.node.state=S(**data)
+        if hasattr(self,'session'):self.session.state=self.node.state
 
     def future(self,value,delay=0.):
         f=asyncio.get_running_loop().create_future()
@@ -502,18 +542,30 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
             if self.clock>=at and not f.done():f.set_result(value() if callable(value) else value)
         await asyncio.sleep(0)
 
+    def new_session(self):
+        cls = actual_methods(S(monotonic=lambda:self.clock))
+        n = cls()
+        n.profile,n.simulation,n.names = self.p,True,tuple(self.p.limits)
+        n.cfg = {'feedback_max_age':.2}
+        n.execution_instance_id,n.execution_epoch = 'original',self.e.epoch
+        n.now,n.pause = lambda:self.clock,self.pause
+        n.lease_client,n.control_client = self.node.leases,self.node.stop_client
+        n.stop_unconfirmed,n.stop_evidence = False,None
+        n.state,n.event = self.node.state,Mock()
+        self.session = n
+        return n
+
     def tool(self):
         self.node.lease=None
+        session=self.new_session()
         result=asyncio.get_running_loop().create_future()
-        def cancel():
-            response=self.rpc('lease',S(operation='release',lease_id=self.lease.lease_id,epoch=self.lease.epoch))
-            result.set_result(SessionResult(simulated=True,code='CANCELED'))
-            return response
-        goal=S(accepted=True,cancel=cancel)
-        self.node.tool_goal,self.node.tool_result=goal,result
-        self.node.tool_request=dict(instance_id='original',epoch=self.lease.epoch,token=1,
-            future=self.future(goal),canceling=False)
-        return goal,result
+        async def finish():
+            stopped=await session.stop(self.lease,release=True)
+            result.set_result(SessionResult(simulated=True,code='CANCELED' if stopped else 'STOP_UNCONFIRMED',
+                                           stop_evidence=session.stop_evidence if stopped else None))
+        session.cancel=lambda:asyncio.create_task(finish()) if not result.done() else None
+        self.node.tool,self.node.tool_result=session,result
+        return session,result
 
     async def rejected_acquisition(self,reply,*,instance_id='original',epoch=None,late=False,replacement=False):
         # Execute the complete production Action method, stopping at its actual
@@ -523,16 +575,21 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
             LeaseRejection=LeaseRejection, SessionResult=SessionResult,
             seconds=lambda stamp:stamp,ToolPoseSession=lambda *a,**kw:S(identity='session'),
             AcceptedReference=lambda *a,**kw:S(),
-            TeleopAction=S(Result=lambda **kw:S(code='',success=False,**kw)),
             Lease=S(Request=lambda **kw:S(**kw)))
         exec(compile(ast.fix_missing_locations(ast.Module(body=[ast.ClassDef(
             name='ActualAction',bases=[],keywords=[],body=[method],decorator_list=[])],
             type_ignores=[])),str(SOURCE),'exec'),namespace)
-        n=namespace['ActualAction']()
+        n=self.new_session()
+        n.execute=namespace['ActualAction'].execute.__get__(n)
         n.mode_state=S(mode='bimanual_tool',generation=1,changed_at=self.clock)
-        n.grasp_continuation=None;n.input_source='tool_pose';n.cfg={}
+        n.grasp_continuation=None;n.input_source='tool_pose';n.cfg={'feedback_max_age':.2}
         n.profile=self.p;n.simulation=True;n.groups=['arm'];n.stop_unconfirmed=False
-        n.state=S(instance_id=instance_id,lease_epoch=self.e.epoch if epoch is None else epoch)
+        n.state=S(**vars(self.node.state))
+        n.state.instance_id=instance_id
+        n.state.lease_epoch=self.e.epoch if epoch is None else epoch
+        n.execution_instance_id=instance_id
+        n.execution_epoch=n.state.lease_epoch+1
+        n.now=lambda:self.clock
         n.lease_client=S(call_async=lambda _:reply);n.cleanup_event=Mock()
         waits=0
         async def wait(value):
@@ -542,22 +599,21 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
             if late and waits==1:raise RuntimeError('BIMANUAL_SERVICE_TIMEOUT')
             return value
         n.wait=wait
-        goal=S(request=S(task_id='denied'),succeed=Mock(),abort=Mock(),canceled=Mock())
-        result=await n.execute(goal)
-        goal.abort.assert_called_once()
+        result=await n.execute('denied',3600.)
         return result
 
     async def denied_tool(self,*,code=None,delay=0.):
         await self.node.release_lease();await self.pause()
         epoch=self.e.epoch
         reply=S(ok=False,code='COMMANDS_DISABLED',lease_id='',epoch=epoch,profile_hash=self.p.digest)
-        if code is None:outcome=await self.rejected_acquisition(reply)
+        if code is None:
+            outcome=await self.rejected_acquisition(reply)
+            self.node.tool=self.session
         else:outcome=SessionResult(simulated=True,code=code)
         result=self.future(outcome,delay)
-        goal=S(accepted=True,cancel=lambda:None)
-        self.node.tool_goal,self.node.tool_result=goal,result
-        self.node.tool_request=dict(instance_id='original',epoch=epoch+1,token=1,
-            future=self.future(goal),canceling=False)
+        self.node.tool.cancel=lambda:None
+        self.node.tool.execution_epoch=epoch
+        self.node.tool_result=result
         return epoch
 
     async def test_accepted_action_explicit_no_grant_confirms_original_baseline_rest(self):
@@ -566,7 +622,7 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
                          LeaseRejection('original',epoch,self.p.digest,'COMMANDS_DISABLED'))
         await self.node.cancel_tool()
         self.assertEqual(self.e.epoch,epoch)
-        self.assertIsNone(self.node.stop_request);self.assertIsNone(self.node.tool_request)
+        self.assertIsNone(self.node.stop_request);self.assertIsNone(self.node.tool_result)
         self.assertTrue(self.node.feedback().stopped)
 
     async def test_no_grant_evidence_only_for_explicit_empty_matching_reply(self):
@@ -574,7 +630,7 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
             reply=S(ok=False,code='DENIED',lease_id='',epoch=self.e.epoch,profile_hash=self.p.digest)
             setattr(reply,change,{'lease_id':'other','epoch':self.e.epoch+1,'profile_hash':'other'}[change])
             result=await self.rejected_acquisition(reply)
-            self.assertEqual(result.code,'DENIED')
+            self.assertEqual(result.code,'DENIED:STOP_UNCONFIRMED')
             self.assertIsNone(result.lease_rejection)
 
     async def test_late_explicit_denial_emits_proof_but_replacement_cannot(self):
@@ -582,7 +638,7 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
         result=await self.rejected_acquisition(reply,late=True)
         self.assertIsNotNone(result.lease_rejection)
         result=await self.rejected_acquisition(reply,replacement=True)
-        self.assertEqual(result.code,'DENIED')
+        self.assertEqual(result.code,'DENIED:STOP_UNCONFIRMED')
         self.assertIsNone(result.lease_rejection)
 
     async def test_no_grant_proof_mismatch_and_plain_rejection_do_not_clear_stop(self):
@@ -606,7 +662,7 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
                 self.overrides=changes;self.update()
                 with self.assertRaisesRegex(RuntimeError,'PICO_STOP_UNCONFIRMED'):
                     await self.node.cancel_tool()
-                self.assertIsNotNone(self.node.tool_request)
+                self.assertIsNotNone(self.node.tool_result)
 
     async def test_late_no_grant_result_cannot_extend_original_stop_deadline(self):
         await self.denied_tool(delay=7.)
@@ -697,7 +753,7 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
                 self.rpc_hook=lambda method,req:self.overrides.update(changes)
                 with self.assertRaisesRegex(RuntimeError,'PICO_STOP_UNCONFIRMED'):
                     await self.node.cancel_tool()
-                self.assertIs(self.node.tool_goal,goal)
+                self.assertIs(self.node.tool,goal)
                 self.assertFalse(self.node.feedback().stopped)
 
     async def test_late_rpc_after_timeout_cannot_clear_failed_stop_or_rebind_new_idle(self):
@@ -715,17 +771,17 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
         failures=[c for c in self.node.event.call_args_list if c.args[0]=='PICO_STOP_UNCONFIRMED']
         self.assertEqual(len(failures),1)
 
-    async def test_old_goal_completion_does_not_clear_new_goal_or_confirm_its_stop(self):
-        old,_=self.tool();new=S(accepted=True)
+    async def test_old_completion_does_not_clear_new_task_or_confirm_its_stop(self):
+        _,old=self.tool()
+        new=self.future(SessionResult(simulated=True,code='CANCELED'))
         def replace(method,request):
-            self.node.tool_goal=new
-            self.node.tool_result=self.future(SessionResult(simulated=True,code='CANCELED'))
-            self.node.tool_request=dict(instance_id='original',epoch=99,token=2,canceling=False)
+            self.node.tool_result=new
         self.rpc_hook=replace
         with self.assertRaisesRegex(RuntimeError,'PICO_STOP_UNCONFIRMED'):
             await self.node.cancel_tool()
-        self.assertIs(self.node.tool_goal,new)
-        self.assertIsNot(self.node.tool_goal,old)
+        self.assertIs(self.node.tool_result,new)
+        self.assertIsNot(self.node.tool_result,old)
+        self.assertIsNone(self.node.stop_request)
 
     async def test_inner_unconfirmed_result_is_not_overridden_by_fresh_idle(self):
         self.tool()
@@ -752,32 +808,31 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
         with self.assertRaisesRegex(RuntimeError,'PICO_STOP_UNCONFIRMED'):
             await self.node.cancel_tool()
 
-    async def test_same_goal_cancel_confirms_and_old_feedback_cannot_change_new_context(self):
-        self.tool();old=self.node.tool_request
+    async def test_cancel_consumes_confirmed_transaction_without_second_stop_wait(self):
+        self.tool()
+        self.node.stopped=AsyncMock(side_effect=AssertionError('duplicate stop wait'))
         await self.node.cancel_tool()
-        self.assertIsNone(self.node.tool_goal)
+        self.assertIsNone(self.node.tool_result)
         self.assertIsNone(self.node.stop_request)
-        self.node.tool_request=dict(token=2,canceling=False)
-        self.node.tool_phase='capturing'
-        self.node.tool_feedback(S(mode='follow'),old)
-        self.assertEqual(self.node.tool_phase,'capturing')
+        self.assertEqual(self.node.confirmed_stop['epoch'],self.e.epoch)
+        self.node.stopped.assert_not_awaited()
 
     async def delayed_session(self, delay):
         self.node.lease = None
-        result = asyncio.get_running_loop().create_future()
-        cancels = []
+        session=self.new_session()
+        result=asyncio.get_running_loop().create_future()
+        cancels=[]
+        async def finish():
+            while self.clock < cancels[0]+delay:
+                await self.pause()
+            stopped=await session.stop(self.lease,release=True)
+            result.set_result(SessionResult(simulated=True,code='CANCELED',
+                                           stop_evidence=session.stop_evidence if stopped else None))
         def cancel():
             cancels.append(self.clock)
-            def finish():
-                self.services.lease(S(operation='release', lease_id=self.lease.lease_id,
-                                      epoch=self.lease.epoch), S())
-                self.update()
-                return SessionResult(simulated=True,code='CANCELED')
-            self.pending.append((self.clock + delay, result, finish))
-        self.node.tool_goal = S(cancel=cancel)
-        self.node.tool_result = result
-        self.node.tool_request = dict(instance_id='original', epoch=self.lease.epoch,
-                                      token=1, canceling=False)
+            asyncio.create_task(finish())
+        session.cancel=cancel
+        self.node.tool,self.node.tool_result=session,result
         return cancels
 
     async def test_local_cancel_waits_for_session_result_and_measured_stop(self):
@@ -786,7 +841,7 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
         self.assertTrue(cancels)
         self.assertFalse(self.e.lease_id)
         self.assertIsNone(self.node.stop_request)
-        self.assertIsNone(self.node.tool_goal)
+        self.assertIsNone(self.node.tool_result)
 
     async def test_local_result_after_stop_deadline_cannot_recover(self):
         cancels = await self.delayed_session(10.)

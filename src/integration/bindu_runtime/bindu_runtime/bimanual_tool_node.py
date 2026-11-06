@@ -3,7 +3,7 @@
 import os
 import json
 from dataclasses import asdict
-from rclpy.action import ActionServer, CancelResponse
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup, MutuallyExclusiveCallbackGroup
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from rclpy.task import Future
@@ -53,21 +53,24 @@ class BimanualToolNode(RuntimeNode):
             TeleopModeState, "teleop/mode_state", self.on_mode, qos
         )
         self.create_timer(WORKER_POLL_PERIOD, self.tick)
-        self.create_service(Trigger, "teleop/tool_ready", session.ready)
+        self.create_service(Trigger, "teleop/tool_ready", self.ready)
         self.create_service(
             ResetToolReference,
             "teleop/tool_reference_reset",
-            session.reset_grasp_reference,
+            self.reset_grasp_reference,
         )
         if session.independent_enabled:
-            self.create_service(Trigger, "teleop/arms_ready", session.arms_ready)
-        self.create_service(SetBool, "teleop/tool_pause", session.request_pause)
+            self.create_service(
+                Trigger, "teleop/arms_ready",
+                lambda req, reply: self.ready(req, reply, "independent_arms"),
+            )
+        self.create_service(SetBool, "teleop/tool_pause", self.request_pause)
         self.server = ActionServer(
             self,
             TeleopAction,
             "teleop/tool_session",
             execute_callback=self.execute,
-            goal_callback=session.goal,
+            goal_callback=self.goal,
             cancel_callback=lambda _: CancelResponse.ACCEPT,
             callback_group=ReentrantCallbackGroup(),
         )
@@ -75,8 +78,51 @@ class BimanualToolNode(RuntimeNode):
     def on_mode(self, message):
         self.session.mode_state = message if self.matches_mode(message) else None
 
+    def ready(self, request, reply, mode="bimanual_tool"):
+        reason = self.session.preflight(mode)
+        reply.success, reply.message = not bool(reason), reason or "BIMANUAL_READY"
+        return reply
+
+    def reset_grasp_reference(self, request, reply):
+        try:
+            self.session.reset_grasp_reference(
+                request.execution_instance_id, request.epoch
+            )
+            reply.ok, reply.code = True, "GRASP_REFERENCE_RESET_QUEUED"
+        except RuntimeError as exc:
+            reply.ok, reply.code = False, str(exc)
+        return reply
+
+    def request_pause(self, request, reply):
+        try:
+            reply.message = self.session.request_pause(request.data)
+            reply.success = True
+        except (RuntimeError, ValueError) as exc:
+            reply.success, reply.message = False, str(exc)
+        return reply
+
+    def goal(self, request):
+        accepted = self.session.start(
+            request.task_id, request.resource_group, request.duration
+        )
+        return GoalResponse.ACCEPT if accepted else GoalResponse.REJECT
+
     async def execute(self, goal):
-        result = await self.session.execute(goal)
+        result = await self.session.execute(
+            goal.request.task_id, goal.request.duration,
+            canceled=lambda: goal.is_cancel_requested,
+            feedback=lambda session_id, mode, accepted: goal.publish_feedback(
+                TeleopAction.Feedback(
+                    session_id=session_id, mode=mode, accepted_commands=accepted
+                )
+            ),
+        )
+        if result.success:
+            goal.succeed()
+        elif result.code == "CANCELED" and result.stop_evidence is not None:
+            goal.canceled()
+        else:
+            goal.abort()
         code = result.code
         if result.lease_rejection is not None:
             # Preserve the standalone Action wire format at the ROS boundary.

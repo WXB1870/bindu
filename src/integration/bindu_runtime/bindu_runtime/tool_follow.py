@@ -17,7 +17,6 @@ from bindu_teleoperation.bimanual_session import (
     AcceptedReference,
 )
 from bindu_teleoperation.independent_session import IndependentArmsSession
-from bindu_interfaces.action import TeleopSession as TeleopAction
 from bindu_interfaces.msg import MotionCommand
 from bindu_interfaces.srv import Lease, SubmitMotion
 from .common import seconds, stamp
@@ -26,7 +25,7 @@ from .session_operation import LeaseRejection, SessionResult
 WORKER_POLL_PERIOD = 0.005
 
 
-async def run_session(self, goal):
+async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
     mode = self.mode_state
     session_type = (
         IndependentArmsSession
@@ -51,7 +50,7 @@ async def run_session(self, goal):
     last_feedback_mode = None
     next_feedback_at = 0.0
     stopped = True
-    canceled = False
+    was_canceled = False
     worker_token = 0
     awaiting = ""
     work_seq = -1
@@ -86,7 +85,7 @@ async def run_session(self, goal):
                         session_code=getattr(result, "code", ""),
                     )
                 ),
-                goal.request.task_id,
+                task_id,
             )
             deferral = None
 
@@ -115,8 +114,7 @@ async def run_session(self, goal):
     try:
         if getattr(self, "stop_unconfirmed", False):
             raise RuntimeError("BIMANUAL_EXECUTION_STOP_UNCONFIRMED")
-        self.execution_instance_id = self.state.instance_id if self.state else ""
-        if not self.execution_instance_id:
+        if not self.state or self.state.instance_id != self.execution_instance_id:
             raise RuntimeError("BIMANUAL_EXECUTION_REVISION_UNAVAILABLE")
         # Even a transport exception may follow request dispatch.
         stopped = False
@@ -128,8 +126,9 @@ async def run_session(self, goal):
         )
         lease = await self.wait(acquisition)
         if not lease.ok:
-            stopped = True  # Explicit rejection did not grant this session control.
             raise RuntimeError(record_acquisition_rejection(lease))
+        if lease.epoch != self.execution_epoch:
+            raise RuntimeError("BIMANUAL_EXECUTION_LEASE_CHANGED")
         if lease.profile_hash != self.profile.digest:
             raise RuntimeError("PROFILE_MISMATCH")
         # Service round-trips can span a DDS scheduling gap. Wait for
@@ -197,17 +196,17 @@ async def run_session(self, goal):
                     "grip_actuation": "kinematic_constraint_only",
                 }
             ),
-            goal.request.task_id,
+            task_id,
         )
         started = time.monotonic()
         next_renewal = started
         pending_at = renewal_at = 0.0
         while True:
             now = time.monotonic()
-            if goal.is_cancel_requested:
-                canceled = True
+            if self.cancel_requested or (canceled is not None and canceled()):
+                was_canceled = True
                 break
-            if now - started >= goal.request.duration:
+            if now - started >= duration:
                 break
             self.check(require_input=self.pause_control.phase == "follow")
             if self.mode_state.generation != session.generation:
@@ -260,15 +259,11 @@ async def run_session(self, goal):
                 pending_reference = None
                 session.reanchor()
                 self.pause_control.confirm_stopped()
-                self.event("BIMANUAL_PAUSED", "STOP_CONFIRMED", goal.request.task_id)
+                self.event("BIMANUAL_PAUSED", "STOP_CONFIRMED", task_id)
             if self.pause_control.phase == "paused":
-                goal.publish_feedback(
-                    TeleopAction.Feedback(
-                        session_id=session.identity,
-                        mode="paused:" + session.grasp_mode,
-                        accepted_commands=accepted,
-                    )
-                )
+                self.phase = "paused:" + session.grasp_mode
+                if feedback is not None:
+                    feedback(session.identity, self.phase, accepted)
                 await self.pause()
                 continue
             if self.pause_control.phase == "waiting_input":
@@ -295,7 +290,7 @@ async def run_session(self, goal):
                     await self.pause()
                     continue
                 self.check()
-                self.event("BIMANUAL_RESUMED", "FRESH_INPUT", goal.request.task_id)
+                self.event("BIMANUAL_RESUMED", "FRESH_INPUT", task_id)
             if self.input_source == "tool_pose":
                 session.ingest(self.tool_frame, self.now())
             else:
@@ -334,7 +329,7 @@ async def run_session(self, goal):
                             "physical_gripper_command": False,
                         }
                     ),
-                    goal.request.task_id,
+                    task_id,
                 )
                 continue
             if session.mode != last_mode:
@@ -354,7 +349,7 @@ async def run_session(self, goal):
                     reference.reset()
                     pending_reference = None
                 last_mode = session.mode
-                self.event("BIMANUAL_CLUTCH", session.mode, goal.request.task_id)
+                self.event("BIMANUAL_CLUTCH", session.mode, task_id)
             # Validate source/clutch/grasp transitions before a receipt can
             # advance local integration. A submitted command may already
             # have executed; stop/settle it without reviving its reference.
@@ -396,7 +391,7 @@ async def run_session(self, goal):
                                 "server_monotonic_s": now,
                             }
                         ),
-                        goal.request.task_id,
+                        task_id,
                         command.command_id,
                     )
                     pending_reference = None
@@ -424,7 +419,7 @@ async def run_session(self, goal):
                                     control_sampled_at=work_sampled_at,
                                 )
                             ),
-                            goal.request.task_id,
+                            task_id,
                         )
                     admission = None
                     if kind == "result" and awaiting == "solve":
@@ -575,7 +570,7 @@ async def run_session(self, goal):
                                             "admission": admission,
                                         }
                                     ),
-                                    goal.request.task_id,
+                                    task_id,
                                 )
                             deferral["count"] += 1
                             deferral["last_input_seq"] = work_seq
@@ -614,7 +609,7 @@ async def run_session(self, goal):
                                     "admission": admission,
                                 }
                             ),
-                            goal.request.task_id,
+                            task_id,
                         )
                         raise RuntimeError(value)
                     if awaiting == "capture":
@@ -732,7 +727,7 @@ async def run_session(self, goal):
                                     ),
                                 }
                             ),
-                            goal.request.task_id,
+                            task_id,
                         )
                     else:
                         # A newer VR frame does not invalidate a bounded,
@@ -753,7 +748,7 @@ async def run_session(self, goal):
                                 schema_version=2,
                                 runtime_mode=self.runtime_mode,
                                 command_id=session.identity + "_" + str(token),
-                                task_id=goal.request.task_id,
+                                task_id=task_id,
                                 observation_id=str(token),
                                 profile_hash=self.profile.digest,
                                 lease_id=lease.lease_id,
@@ -841,7 +836,7 @@ async def run_session(self, goal):
                                             "target": work_target,
                                         }
                                     ),
-                                    goal.request.task_id,
+                                    task_id,
                                     command.command_id,
                                 )
                     awaiting = ""
@@ -892,7 +887,7 @@ async def run_session(self, goal):
                                 "will_reject": gap > reference.max_sample_gap,
                             }
                         ),
-                        goal.request.task_id,
+                        task_id,
                     )
                 execution_sample = None
                 if (
@@ -995,17 +990,13 @@ async def run_session(self, goal):
                 else ""
             )
             if feedback_mode != last_feedback_mode or now >= next_feedback_at:
-                goal.publish_feedback(
-                    TeleopAction.Feedback(
-                        session_id=session.identity,
-                        mode=feedback_mode,
-                        accepted_commands=accepted,
-                    )
-                )
+                self.phase = feedback_mode
+                if feedback is not None:
+                    feedback(session.identity, feedback_mode, accepted)
                 last_feedback_mode = feedback_mode
                 next_feedback_at = now + 0.1
             await self.pause()
-        result.code = "CANCELED" if canceled else "TELEOP_SESSION_COMPLETE"
+        result.code = "CANCELED" if was_canceled else "TELEOP_SESSION_COMPLETE"
     except Exception as exc:
         result.code = str(exc)
         if result.code == "BIMANUAL_MODE_NOT_SELECTED":
@@ -1020,7 +1011,7 @@ async def run_session(self, goal):
                         "age": self.now() - seconds(mode.stamp) if mode else None,
                     }
                 ),
-                goal.request.task_id,
+                task_id,
             )
     finally:
         try:
@@ -1034,7 +1025,7 @@ async def run_session(self, goal):
                 ):
                     result.code = "BIMANUAL_DIAGNOSTIC_FAILED:" + str(exc)
                 self.cleanup_event(
-                    "BIMANUAL_DIAGNOSTIC_FAILED", str(exc), goal.request.task_id
+                    "BIMANUAL_DIAGNOSTIC_FAILED", str(exc), task_id
                 )
         finally:
             try:
@@ -1044,8 +1035,7 @@ async def run_session(self, goal):
                     stopped = False
                     try:
                         lease = await self.wait(acquisition)
-                        stopped = not lease.ok
-                        if stopped:
+                        if not lease.ok:
                             code = record_acquisition_rejection(lease)
                             if result.lease_rejection is not None:
                                 result.code = code
@@ -1053,10 +1043,12 @@ async def run_session(self, goal):
                         self.cleanup_event(
                             "BIMANUAL_LEASE_UNCONFIRMED",
                             session.identity + ":" + str(exc),
-                            goal.request.task_id,
+                            task_id,
                         )
                 if lease is not None and lease.ok:
                     stopped = await self.stop(lease, release=True)
+                elif result.lease_rejection is not None:
+                    stopped = await self.stop(lease)
                 if pending is not None:
                     try:
                         if (await self.wait(pending)).accepted:
@@ -1065,12 +1057,12 @@ async def run_session(self, goal):
                         self.cleanup_event(
                             "BIMANUAL_SUBMIT_UNCONFIRMED",
                             session.identity + ":" + str(exc),
-                            goal.request.task_id,
+                            task_id,
                         )
             except Exception as exc:
                 stopped = False
                 self.cleanup_event(
-                    "BIMANUAL_CLEANUP_FAILED", str(exc), goal.request.task_id
+                    "BIMANUAL_CLEANUP_FAILED", str(exc), task_id
                 )
             finally:
                 stopped = stopped and not getattr(self, "stop_unconfirmed", False)
@@ -1078,10 +1070,12 @@ async def run_session(self, goal):
                     self.stop_unconfirmed = True
                     result.code += ":STOP_UNCONFIRMED"
                 self.busy = False
+                self.phase = "inactive"
                 result.accepted_commands = accepted
                 result.success = result.code == "TELEOP_SESSION_COMPLETE"
+                result.stop_evidence = self.stop_evidence if stopped else None
             if (
-                canceled
+                was_canceled
                 and stopped
                 and result.code == "CANCELED"
                 and isinstance(session, BimanualSession)
@@ -1096,12 +1090,6 @@ async def run_session(self, goal):
                         "accepted": accepted,
                     }
                 ),
-                goal.request.task_id,
+                task_id,
             )
-    if result.success:
-        goal.succeed()
-    elif canceled and stopped:
-        goal.canceled()
-    else:
-        goal.abort()
     return result
