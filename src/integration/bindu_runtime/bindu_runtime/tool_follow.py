@@ -464,7 +464,7 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                                 self.names,
                                 lease.epoch,
                                 self.now(),
-                                min(0.1, self.cfg["feedback_max_age"]),
+                                self.cfg["feedback_max_age"],
                                 wait_until=trajectory_reference_deadline,
                                 steady_now=time.monotonic(),
                             )
@@ -913,7 +913,7 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                         self.names,
                         lease.epoch,
                         sampled_at,
-                        min(0.1, self.cfg["feedback_max_age"]),
+                        self.cfg["feedback_max_age"],
                         wait_until=trajectory_reference_deadline,
                         steady_now=time.monotonic(),
                     )
