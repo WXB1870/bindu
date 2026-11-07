@@ -459,13 +459,20 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                                 sampled_nominal_reference,
                             )
 
-                            executed, _ = sampled_nominal_reference(
+                            sample = sampled_nominal_reference(
                                 s,
                                 self.names,
                                 lease.epoch,
                                 self.now(),
                                 min(0.1, self.cfg["feedback_max_age"]),
+                                wait_until=trajectory_reference_deadline,
+                                steady_now=time.monotonic(),
                             )
+                            if sample is None:
+                                awaiting = ""
+                                await self.pause()
+                                continue
+                            executed, _ = sample
                         reference_lead, budgets = reference_tracking_budget(
                             work_reference,
                             tuple(measured[n] for n in self.names),
