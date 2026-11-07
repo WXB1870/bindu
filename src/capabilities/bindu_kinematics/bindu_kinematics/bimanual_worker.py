@@ -174,6 +174,9 @@ def _run(config, profile, requests, results, preload_path_checks=False):
                 if operation=='solve':
                     diagnostic=dict(getattr(solver,'last_geometry_step',None) or {'scale':1.},
                                     timing=getattr(solver,'last_timing',None))
+                    ground=getattr(solver,'ground_limit',None)
+                    if not independent and ground is not None:
+                        diagnostic['ground_target_limit']=ground.diagnostic
                     results.put(('diagnostic',token,diagnostic))
                 results.put(('result',token,value))
             except (ValueError,RuntimeError) as exc:

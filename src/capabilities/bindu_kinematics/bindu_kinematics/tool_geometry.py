@@ -168,6 +168,58 @@ def pan_corners(recipe):
                      for x in (-1,1) for y in (-1,1) for z in (-1,1)])
 
 
+class GroundTargetLimit:
+    """Consume blocked normal input; release pressure on the first upward input.
+
+    This limits desired poses only, independently of collision-scene policy.
+    Its mapping state is not a joint reference or a measured grasp anchor.
+    """
+    def __init__(self, recipe, depth, tracking_point):
+        if isinstance(depth, bool) or not np.isfinite(depth) or depth < 0:
+            raise ValueError('VR_GROUND_LIMIT_DEPTH')
+        self.points = pan_corners(recipe)
+        self.floor = float(recipe['ground']['z_in_base_m'])
+        self.depth = float(depth)
+        self.point = np.asarray(tracking_point)
+        self.reset()
+
+    def reset(self):
+        self.offset = 0.
+        self.previous = None
+        self.blocked = False
+        self.release_delta = None
+        self.diagnostic = None
+
+    def height(self, pose):
+        return float((self.points @ pose.T)[:, 2].min() - self.floor)
+
+    def project(self, raw, measured):
+        raw = np.asarray(raw).reshape(4, 4)
+        z = float((raw[:3, 3] + raw[:3, :3] @ self.point)[2])
+        dz = 0. if self.previous is None else z-self.previous
+        out = raw.copy()
+        out[2, 3] += self.offset
+        self.release_delta = None
+        if self.blocked and dz > 0:
+            # Remove remaining nominal penetration without resetting joint state.
+            release = max(0., self.height(measured)+dz-self.height(out))
+            self.offset += release
+            out[2, 3] += release
+            self.release_delta = dz
+            self.blocked = False
+        correction = max(0., -self.depth-self.height(out))
+        self.offset += correction
+        out[2, 3] += correction
+        if correction > 0:
+            self.blocked = True
+        self.previous = z
+        self.diagnostic = dict(raw_height_m=self.height(raw),
+            limited_height_m=self.height(out), measured_height_m=self.height(measured),
+            mapping_offset_m=self.offset, blocked=self.blocked,
+            releasing=self.release_delta is not None)
+        return out
+
+
 def bin_boxes(recipe):
     """Return (name, full size, world center) for four walls and the floor."""
     if 'receiving_bin' not in recipe:

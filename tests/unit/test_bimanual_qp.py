@@ -1495,6 +1495,73 @@ class NativeBimanual(unittest.TestCase):
 
 
 class AxialShovelTests(unittest.TestCase):
+    def test_ground_limited_stream_with_simulated_joint_executor(self):
+        import copy
+        from bindu_contracts.teleoperation import ToolPoseFrame
+        from tools.analysis.plan_shovel_motion import run_input_stream
+        cfg=load_tool_config(package_share('snowbot_bringup')/'config/robots/snowbot/bimanual_snowbot_real.json')
+        cfg['urdf']=self.cfg['urdf']
+        cfg.update(reference_kinematics=True,tracking_feedback='reference',input_frame='car_base_link',
+                   tool_velocity_feedforward=True,vr_ground_limit={'max_penetration_m':.03})
+        solver=BimanualQP(cfg,self.profile);self.addCleanup(solver.close)
+        initial=solver.capture(self.ready);limit=solver.ground_limit
+        limit.floor=float((limit.points@initial.T)[:,2].min())
+        samples=[];original=limit.project
+        def observe(raw,measured):
+            out=original(raw,measured);samples.append(dict(limit.diagnostic))
+            return out
+        def frames():
+            for i in range(240):
+                pose=initial.copy()
+                pose[2,3]-=min(i,60)*.002-max(0,i-140)*.001
+                pose[0,3]+=min(max(0,i-60),40)*.0002
+                yield ToolPoseFrame('ground_sim',i,round(i*self.profile.control_period,9),
+                    'car_base_link',tuple(pose.ravel()),False)
+        with patch.object(limit,'project',side_effect=observe):
+            records,events,packets,_=run_input_stream(solver,self.profile,cfg,self.ready,frames())
+        self.assertEqual(len(packets),240)
+        self.assertTrue(any(e['event']=='input_timeout_stop' for e in events))
+        self.assertTrue(any(s['blocked'] for s in samples))
+        self.assertTrue(any(s['releasing'] for s in samples))
+        self.assertGreaterEqual(min(s['limited_height_m'] for s in samples),-.03-1e-12)
+        self.assertGreater(samples[-1]['limited_height_m'],samples[100]['limited_height_m']+.04)
+        final=np.empty((4,4),dtype=np.float64)
+        self.assertTrue(solver.lib.bq_tool_pose(solver.handle,solver._ptr(solver._q(records[-1]['q'])),solver.nq,solver._ptr(final)))
+        self.assertGreater(limit.height(final),.02)
+
+    def test_ground_release_preserves_joint_reference_and_bounds_feedforward(self):
+        import copy
+        cfg=load_tool_config(package_share('snowbot_bringup')/'config/robots/snowbot/bimanual_snowbot_real.json')
+        cfg['urdf']=self.cfg['urdf']
+        cfg.update(reference_kinematics=True,tracking_feedback='reference',
+                   tool_velocity_feedforward=True,vr_ground_limit={'max_penetration_m':.03})
+        solver=BimanualQP(cfg,self.profile);self.addCleanup(solver.close)
+        target=solver.capture(self.ready)
+        limit=solver.ground_limit
+        # A planar contact at the initial blade height; fixed feedback models
+        # the normal motion blocked by contact, not a physical force simulation.
+        limit.floor=float((limit.points@target.T)[:,2].min())
+        reference=np.array([self.ready[n] for n in solver.names])
+        original=solver.lib.bq_solve_tracking;velocities=[]
+        def track(*args):
+            velocities.append(np.ctypeslib.as_array(args[6],shape=(6,)).copy())
+            return original(*args)
+        with patch.object(solver.lib,'bq_solve_tracking',side_effect=track):
+            for i in range(61):
+                raw=target.copy();raw[2,3]-=i*.002
+                reference,_=solver.solve(self.ready,raw,reference=reference,dt=.02,target_stamp=i*.02)
+                self.assertGreaterEqual(limit.diagnostic['limited_height_m'],-.03-1e-12)
+            self.assertTrue(limit.blocked)
+            before=np.array(reference);raw[2,3]+=.001
+            reference,_=solver.solve(self.ready,raw,reference=reference,dt=.02,target_stamp=1.22)
+        self.assertTrue(limit.diagnostic['releasing'])
+        self.assertAlmostEqual(limit.height(solver.target_sample[1]),.001)
+        self.assertAlmostEqual(velocities[-1][2],.05)
+        self.assertLess(np.max(np.abs(np.array(reference)-before)),self.profile.max_speed*.02+1e-9)
+        self.assertTrue(solver.captured)
+        solver.capture(self.ready)
+        self.assertEqual(limit.offset,0.)
+
     def test_reclutch_keeps_rigid_grasp_and_rejects_accumulated_drift(self):
         cfg=dict(self.cfg,grasp_reference_source='measured_rigid',reference_kinematics=True)
         solver=BimanualQP(cfg,self.profile);self.addCleanup(solver.close)

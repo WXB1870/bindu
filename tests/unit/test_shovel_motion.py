@@ -15,7 +15,54 @@ sys.path.insert(0, str(ROOT))
 from tools.analysis.plan_shovel_motion import collision_check, validate_recipe, target_at, grasp_mode_at, run_input_stream
 from tools.analysis.shovel_geometry import bin_boxes, check_dump
 from scipy.spatial.transform import Rotation
-from bindu_kinematics.tool_geometry import tracking_acceptance, coupling_metrics
+from bindu_kinematics.tool_geometry import tracking_acceptance, coupling_metrics, GroundTargetLimit
+
+
+class GroundTargetLimitTests(unittest.TestCase):
+    def limiter(self, depth=.03):
+        return GroundTargetLimit(dict(pan_size_m=[.4,.3,.1],pan_center_m=[0.,0.,.05],
+            ground=dict(z_in_base_m=0.)),depth,np.zeros(3))
+
+    def pose(self, z=0.):
+        pose=np.eye(4);pose[2,3]=z
+        return pose
+
+    def test_downward_input_is_consumed_and_upward_input_releases_pressure(self):
+        limit=self.limiter();actual=self.pose()
+        limit.project(self.pose(.02),actual)
+        np.testing.assert_allclose(limit.project(self.pose(-.1),actual),self.pose(-.03))
+        np.testing.assert_allclose(limit.project(self.pose(-.2),actual),self.pose(-.03))
+        lifted=limit.project(self.pose(-.19),actual)
+        self.assertAlmostEqual(lifted[2,3],.01)
+        self.assertAlmostEqual(limit.release_delta,.01)
+        np.testing.assert_allclose(limit.project(self.pose(-.19),actual),lifted)
+        self.assertIsNone(limit.release_delta)
+        self.assertAlmostEqual(limit.project(self.pose(-.18),actual)[2,3],.02)
+
+    def test_horizontal_and_rotational_targets_keep_the_floor_bound(self):
+        limit=self.limiter();actual=self.pose()
+        limit.project(self.pose(),actual)
+        rotated=self.pose();rotated[:3,:3]=Rotation.from_euler('y',60,degrees=True).as_matrix()
+        rotated[0,3]=.15
+        out=limit.project(rotated,actual)
+        self.assertAlmostEqual(limit.height(out),-.03)
+        self.assertEqual(out[0,3],.15)
+        np.testing.assert_array_equal(out[:3,:3],rotated[:3,:3])
+
+    def test_reset_clears_mapping_and_configured_depth_is_respected(self):
+        for depth in (.03,.05):
+            limit=self.limiter(depth)
+            self.assertAlmostEqual(limit.project(self.pose(-.2),self.pose())[2,3],-depth)
+            limit.reset()
+            np.testing.assert_allclose(limit.project(self.pose(.1),self.pose(.1)),self.pose(.1))
+
+    def test_rotation_about_tracking_point_is_not_upward_hand_input(self):
+        limit=self.limiter();limit.point=np.array([.2,0.,0.])
+        limit.project(self.pose(-.2),self.pose())
+        rotated=self.pose(-.2);rotated[:3,:3]=Rotation.from_euler('y',30,degrees=True).as_matrix()
+        rotated[:3,3]+=(np.eye(3)-rotated[:3,:3])@limit.point
+        limit.project(rotated,self.pose())
+        self.assertIsNone(limit.release_delta)
 
 
 class ShovelGeometryTests(unittest.TestCase):
