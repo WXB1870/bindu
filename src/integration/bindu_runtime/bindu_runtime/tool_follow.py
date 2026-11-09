@@ -236,7 +236,7 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                     if not renewal.result().ok:
                         raise RuntimeError("LEASE_RENEW_FAILED")
                     renewal = None
-                elif now - renewal_at > 0.7:
+                elif now - renewal_at > self.cfg.get("lease_renewal_timeout_s", .7):
                     raise RuntimeError("LEASE_RENEW_TIMEOUT")
             if now >= next_renewal and renewal is None:
                 renewal = self.lease_client.call_async(
@@ -244,7 +244,7 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                         operation="renew", lease_id=lease.lease_id, epoch=lease.epoch
                     )
                 )
-                renewal_at, next_renewal = now, now + 0.3
+                renewal_at, next_renewal = now, now + self.cfg.get("lease_renewal_period_s", .3)
             if self.pause_control.phase == "pausing":
                 end_deferral("intent_interrupted")
                 worker_token += 1

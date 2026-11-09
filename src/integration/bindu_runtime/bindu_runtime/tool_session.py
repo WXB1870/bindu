@@ -845,6 +845,7 @@ class ToolSession:
                     <= self.now() - seconds(s.feedback_stamp)
                     < self.cfg["feedback_max_age"]
                 ):
+                    next_renewal = time.monotonic() + self.cfg.get("stop_renewal_period_s", .3)
                     renewal = self.lease_client.call_async(
                         Lease.Request(
                             operation="renew",
@@ -853,7 +854,7 @@ class ToolSession:
                         )
                     )
                     renewed = await self.wait(
-                        renewal, min(0.7, max(0.0, deadline - time.monotonic()))
+                        renewal, min(self.cfg.get("lease_renewal_timeout_s", .7), max(0.0, deadline - time.monotonic()))
                     )
                     if not (
                         renewed.ok
@@ -864,7 +865,6 @@ class ToolSession:
                         raise RuntimeError(
                             "BIMANUAL_STOP_RENEW_REJECTED:" + renewed.code
                         )
-                    next_renewal = time.monotonic() + 0.3
                 await self.pause()
         except Exception as exc:
             reason = (
