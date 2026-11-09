@@ -462,6 +462,8 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                                 sampled_nominal_reference,
                             )
 
+                            if trajectory_reference_deadline is None:
+                                trajectory_reference_deadline = reference_deadline
                             sample = sampled_nominal_reference(
                                 s,
                                 self.names,
@@ -472,6 +474,11 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                                 steady_now=time.monotonic(),
                             )
                             if sample is None:
+                                self.event("BIMANUAL_REFERENCE_WAIT", json.dumps(dict(
+                                    stage="admission", reference_stamp=seconds(s.reference.header.stamp),
+                                    reference_age_s=self.now()-seconds(s.reference.header.stamp),
+                                    reference_count=len(s.reference.name), expected_count=len(self.names),
+                                    remaining_s=trajectory_reference_deadline-time.monotonic())), task_id)
                                 awaiting = ""
                                 await self.pause()
                                 continue
