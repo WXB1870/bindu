@@ -57,6 +57,7 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
     work_stamp = 0.0
     work_sampled_at = 0.0
     work_sampled_monotonic = 0.0
+    work_submitted_monotonic = 0.0
     work_positions = None
     work_target = None
     work_dt = None
@@ -71,6 +72,17 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
     last_grasp_generation = 0
     deferral = None
     reference_deadline = None
+
+    def stale_result(checked_ros, path):
+        self.event('BIMANUAL_RESULT_STALE', json.dumps(dict(
+            session_id=session.identity, token=token, input_seq=work_seq, path=path,
+            worker_outcome=value if kind=='error' else 'result', limit_s=reference.max_interval,
+            sampled_ros=work_sampled_at, checked_ros=checked_ros,
+            sampled_monotonic=work_sampled_monotonic, submitted_monotonic=work_submitted_monotonic,
+            loop_monotonic=now, checked_monotonic=time.monotonic(),
+            solve_span=geometry.get('solve_span') if geometry else None,
+            feedback_stamp_ros=seconds(s.feedback_stamp))), task_id)
+        return RuntimeError('BIMANUAL_RESULT_STALE')
 
     def end_deferral(outcome):
         nonlocal deferral
@@ -527,10 +539,10 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                         ):
                             kind, value = "error", "BIMANUAL_RESULT_FEEDBACK_CHANGED"
                     if kind == "error":
-                        if awaiting == "solve" and value in (
+                        if awaiting == "solve" and (value in (
                             "BIMANUAL_QP_DEFERRED",
                             "BIMANUAL_RESULT_FEEDBACK_CHANGED",
-                        ):
+                        ) or value.startswith("BIMANUAL_QP_TIMEOUT:")):
                             # A deferred candidate is not device stop evidence.
                             # The previously accepted motion may still run
                             # under its original interface/expiry. Nothing
@@ -544,15 +556,16 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                                 raise RuntimeError(
                                     "BIMANUAL_SOLVE_DEFERRED_UNCONFIRMED"
                                 )
+                            checked_ros = self.now()
                             if (
                                 not 0
-                                <= self.now() - work_sampled_at
+                                <= checked_ros - work_sampled_at
                                 <= reference.max_interval
                                 or not 0
                                 <= now - work_sampled_monotonic
                                 <= reference.max_interval
                             ):
-                                raise RuntimeError("BIMANUAL_RESULT_STALE")
+                                raise stale_result(checked_ros, "deferred")
                             if reference_deadline is None or now >= reference_deadline:
                                 raise RuntimeError("BIMANUAL_SOLVE_DEFERRED_TIMEOUT")
                             if deferral is None:
@@ -757,12 +770,13 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                             work_stamp >= self.now() - self.cfg["command_max_age"]
                             and pending is None
                         ):
+                            checked_ros = self.now()
                             if (
                                 not 0
-                                <= self.now() - work_sampled_at
+                                <= checked_ros - work_sampled_at
                                 <= reference.max_interval
                             ):
-                                raise RuntimeError("BIMANUAL_RESULT_STALE")
+                                raise stale_result(checked_ros, "candidate")
                             positions, metrics = value
                             command = MotionCommand(
                                 schema_version=2,
@@ -968,6 +982,7 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                     )
                     sampled_at = self.now()
                     sampled_monotonic = time.monotonic()
+                work_submitted_monotonic = time.monotonic()
                 if self.worker.submit(
                     operation,
                     worker_token,
