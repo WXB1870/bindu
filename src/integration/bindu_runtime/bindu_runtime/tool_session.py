@@ -209,6 +209,8 @@ class ToolSession:
         self.cancel_requested = False
         self.phase = "inactive"
         self.stop_unconfirmed = False
+        self.stop_barrier = None
+        self.unresolved_acquisition = None
         self.stop_evidence = None
         self.diagnostic_error = ""
         self.execution_instance_id = ""
@@ -247,6 +249,61 @@ class ToolSession:
         self.preflight_token -= 1
         self.preflight_status = ""
         self.preflight_mode = self.preflight_grasp = None
+
+    def recovery_evidence(self,request):
+        s=self.state
+        if s is None or s.instance_id!=request.execution_instance_id or s.lease_epoch!=request.epoch:
+            raise RuntimeError('BIMANUAL_RECOVERY_SCOPE_CHANGED')
+        barrier=self.stop_barrier if self.stop_unconfirmed else None
+        if self.unresolved_acquisition is not None:
+            future,instance_id,requested=self.unresolved_acquisition
+            if future is None or not future.done():raise RuntimeError('BIMANUAL_RECOVERY_OWNERSHIP_UNRESOLVED')
+            grant=future.result()
+            if grant.profile_hash!=self.profile.digest or (not grant.ok and grant.lease_id):
+                raise RuntimeError('BIMANUAL_RECOVERY_OWNERSHIP_UNRESOLVED')
+            barrier=dict(instance_id=instance_id,epoch=grant.epoch+int(grant.ok),
+                         lease_active=False,requested=requested)
+        if barrier is None:
+            barrier=dict(instance_id=request.execution_instance_id,epoch=request.epoch,
+                         lease_active=False,requested=seconds(s.feedback_stamp))
+        if (barrier['lease_active'] or not stop_feedback_matches(s,**barrier,
+                profile_hash=self.profile.digest,simulated=self.simulation,
+                now=self.now(),max_age=self.cfg['feedback_max_age'],
+                at_rest=lambda joints:joints_at_rest(joints,self.names,self.profile.feedback_tolerances.get('joint_velocity',.01))) or
+                s.state not in ('READY','CANCELED','SUCCEEDED') and
+                not (s.state=='FAILED' and s.code=='DEVICE_FEEDBACK_ERROR' and not self.stop_unconfirmed)):
+            raise RuntimeError('BIMANUAL_RECOVERY_STOP_NOT_CONFIRMED:'+s.code)
+
+    async def recover(self,request,reply):
+        if self.busy:
+            reply.ok,reply.code=False,'BIMANUAL_SESSION_ACTIVE'
+            return reply
+        self.busy=True
+        try:
+            self.recovery_evidence(request)
+            if self.worker_error or self.worker.failure:
+                checkpoint=self.worker.grasp_checkpoint
+                self.worker.close()
+                self.worker=BimanualWorker(self.cfg,self.profile,grasp_checkpoint=checkpoint)
+                self.worker_error=''
+            # A new session must capture fresh input, never consume a previous result.
+            self.preflight_token-=1
+            self.preflight_status=''
+            self.preflight_mode=self.preflight_grasp=None
+            self.grasp_continuation=None
+            while not self.worker.ready or self.worker.busy:
+                if self.worker_error:raise RuntimeError(self.worker_error)
+                await self.pause()
+            self.worker_result=None
+            self.recovery_evidence(request)
+            self.stop_unconfirmed=False
+            self.stop_barrier=self.unresolved_acquisition=None
+            reply.ok,reply.code=True,'RECOVERED_TO_STANDBY'
+        except Exception as exc:
+            reply.ok,reply.code=False,str(exc)
+        finally:
+            self.busy=False
+        return reply
 
     def request_pause(self, paused):
         if not self.busy:
@@ -518,10 +575,11 @@ class ToolSession:
         ):
             raise RuntimeError("BIMANUAL_FEEDBACK_INVALID")
         measured = dict(zip(s.joints.name, s.joints.position))
+        tolerance = self.cfg.get("measured_joint_limit_tolerance_rad", 0.)
         if any(
-            not self.profile.limits[n][0] - 1e-9
+            not self.profile.limits[n][0] - tolerance - 1e-9
             <= measured[n]
-            <= self.profile.limits[n][1] + 1e-9
+            <= self.profile.limits[n][1] + tolerance + 1e-9
             for n in self.names
         ):
             raise RuntimeError("BIMANUAL_MEASURED_POSITION_LIMIT")
@@ -760,6 +818,8 @@ class ToolSession:
                         self.profile.feedback_tolerances.get("joint_velocity", 0.01),
                     ),
                 ):
+                    self.stop_barrier = dict(instance_id=instance_id, epoch=expected_epoch,
+                        lease_active=bool(lease.lease_id) and not release, requested=requested)
                     self.execution_epoch = expected_epoch
                     self.stop_evidence = dict(
                         instance_id=instance_id, epoch=expected_epoch,
@@ -813,6 +873,8 @@ class ToolSession:
                 else str(exc)
             )
         self.stop_unconfirmed = True
+        self.stop_barrier = dict(instance_id=instance_id, epoch=expected_epoch,
+            lease_active=bool(lease.lease_id) and not release, requested=requested)
         s = self.state
         self.cleanup_event(
             "BIMANUAL_STOP_UNCONFIRMED",

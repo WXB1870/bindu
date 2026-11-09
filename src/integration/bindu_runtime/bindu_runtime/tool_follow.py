@@ -119,12 +119,15 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
         # Even a transport exception may follow request dispatch.
         stopped = False
         acquisition_epoch = self.state.lease_epoch
+        startup_requested = self.now()
+        self.unresolved_acquisition = (None, self.execution_instance_id, startup_requested)
         acquisition = self.lease_client.call_async(
             Lease.Request(
                 operation="acquire", owner=session.identity, resources=list(self.groups)
             )
         )
         lease = await self.wait(acquisition)
+        self.unresolved_acquisition = None
         if not lease.ok:
             raise RuntimeError(record_acquisition_rejection(lease))
         if lease.epoch != self.execution_epoch:
@@ -1042,11 +1045,13 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                     stopped = False
                     try:
                         lease = await self.wait(acquisition)
+                        self.unresolved_acquisition = None
                         if not lease.ok:
                             code = record_acquisition_rejection(lease)
                             if result.lease_rejection is not None:
                                 result.code = code
                     except Exception as exc:
+                        self.unresolved_acquisition = (acquisition, self.execution_instance_id, startup_requested)
                         self.cleanup_event(
                             "BIMANUAL_LEASE_UNCONFIRMED",
                             session.identity + ":" + str(exc),

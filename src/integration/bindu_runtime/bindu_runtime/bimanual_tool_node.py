@@ -59,6 +59,8 @@ class BimanualToolNode(RuntimeNode):
             "teleop/tool_reference_reset",
             self.reset_grasp_reference,
         )
+        self.create_service(ResetToolReference, "teleop/tool_recover", self.recover,
+                            callback_group=ReentrantCallbackGroup())
         if session.independent_enabled:
             self.create_service(
                 Trigger, "teleop/arms_ready",
@@ -92,6 +94,9 @@ class BimanualToolNode(RuntimeNode):
         except RuntimeError as exc:
             reply.ok, reply.code = False, str(exc)
         return reply
+
+    async def recover(self, request, reply):
+        return await self.session.recover(request, reply)
 
     def request_pause(self, request, reply):
         try:

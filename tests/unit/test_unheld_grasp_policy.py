@@ -82,6 +82,25 @@ class GraspReferenceLifetimeTests(unittest.TestCase):
         s.capture({'joint':0.},commit_grasp=False)
         np.testing.assert_array_equal(s.rigid_grasp_reference,original)
 
+    def test_rebuilt_worker_does_not_recapture_a_drifted_pose_as_the_correct_grasp(self):
+        import queue
+        import sys
+        from bindu_kinematics.bimanual_worker import _run
+        original=self.solver();original.capture({'joint':0.})
+        checkpoint=(original.rigid_grasp_q.copy(),original.rigid_grasp_reference.copy(),None)
+        rebuilt=self.solver()
+        requests,results=queue.Queue(),queue.Queue()
+        requests.put(('capture',1,{'joint':.024},None,None,None,'rigid',None,None,False))
+        requests.put(('capture',2,{'joint':0.},None,None,None,'rigid',None,None,False))
+        requests.put(None)
+        with patch.dict(sys.modules,{'bindu_kinematics.bimanual':S(BimanualQP=lambda *a:rebuilt)}), \
+                patch('bindu_kinematics.bimanual_worker.gc.collect'),patch('bindu_kinematics.bimanual_worker.gc.freeze'):
+            _run({},None,requests,results,grasp_checkpoint=checkpoint)
+        replies=list(results.queue)
+        self.assertIn(('error',1,'BIMANUAL_GRASP_POSE'),replies)
+        self.assertTrue(any(kind=='result' and token==2 for kind,token,_ in replies))
+        np.testing.assert_array_equal(rebuilt.rigid_grasp_reference,checkpoint[1])
+
     def test_failed_preview_does_not_latch_or_erase_a_grasp(self):
         s=self.solver()
         with patch.object(s,'check_path',side_effect=ValueError('SELF_COLLISION')):
