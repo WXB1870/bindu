@@ -820,6 +820,7 @@ class ToolSession:
                     requested=requested,
                     now=self.now(),
                     max_age=self.cfg["feedback_max_age"],
+                    position_pause=True,
                     at_rest=lambda joints: joints_at_rest(
                         joints,
                         self.names,
