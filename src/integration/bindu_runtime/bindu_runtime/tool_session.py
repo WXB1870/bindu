@@ -533,7 +533,7 @@ class ToolSession:
                 reason = "BIMANUAL_PREFLIGHT_PENDING"
         return reason
 
-    def check(self, require_input=True):
+    def check(self, require_input=True, *, allow_missing_pair=False):
         if getattr(self, "stop_unconfirmed", False):
             raise RuntimeError("BIMANUAL_EXECUTION_STOP_UNCONFIRMED")
         now = self.now()
@@ -615,11 +615,14 @@ class ToolSession:
             or not 0 <= now - self.frames[side].stamp <= self.cfg["input_max_age"]
             for side in ("left", "right")
         ):
+            if allow_missing_pair:
+                return False
             raise RuntimeError("VR_PAIR_TIMEOUT")
+        return True
 
     def start(self, task_id, mode, duration):
         try:
-            self.check()
+            self.check(allow_missing_pair=True)
         except RuntimeError as exc:
             self.event("BIMANUAL_GOAL_REJECTED", str(exc), task_id)
             return False
@@ -636,6 +639,7 @@ class ToolSession:
         ):
             return False
         self.pause_control = ToolPause()
+        self.admitted_generation = self.mode_state.generation
         self.cancel_requested = False
         self.phase = "capturing"
         self.stop_evidence = None

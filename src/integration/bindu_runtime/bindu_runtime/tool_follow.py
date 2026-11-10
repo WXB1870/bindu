@@ -110,6 +110,7 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
     self.worker_result = None
     self.preflight_status = ""
     acquisition_epoch = None
+    waiting_epoch = None
 
     def record_acquisition_rejection(reply):
         if (
@@ -134,6 +135,33 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
             raise RuntimeError("BIMANUAL_EXECUTION_STOP_UNCONFIRMED")
         if not self.state or self.state.instance_id != self.execution_instance_id:
             raise RuntimeError("BIMANUAL_EXECUTION_REVISION_UNAVAILABLE")
+        if self.input_source == "vr":
+            waiting_epoch = self.state.lease_epoch
+            deadline = time.monotonic() + min(.1, self.cfg["input_max_age"])
+            admission_ros = self.now()
+            waiting = False
+            while True:
+                if self.cancel_requested or (canceled is not None and canceled()):
+                    was_canceled = True
+                    raise RuntimeError("CANCELED")
+                if mode.generation != getattr(self, "admitted_generation", mode.generation) or (
+                    self.mode_state and self.mode_state.generation != mode.generation):
+                    raise RuntimeError("BIMANUAL_MODE_GENERATION_CHANGED")
+                if (self.state is None or self.state.instance_id != self.execution_instance_id
+                    or self.state.lease_epoch != waiting_epoch):
+                    raise RuntimeError("BIMANUAL_EXECUTION_REVISION_UNAVAILABLE")
+                available = self.check(allow_missing_pair=True)
+                if any(f.stop and f.stamp >= admission_ros and f.stamp > seconds(mode.changed_at)
+                    for f in self.frames.values()):
+                    raise RuntimeError("VR_STOP")
+                if waiting and time.monotonic() >= deadline:
+                    raise RuntimeError("BIMANUAL_START_INPUT_TIMEOUT")
+                if (available and self.startup_input_ready(seconds(mode.changed_at))
+                    and all(f.valid and not f.stop for f in self.frames.values())):
+                    break
+                waiting = True
+                await self.pause()
+            waiting_epoch = None
         # Even a transport exception may follow request dispatch.
         stopped = False
         acquisition_epoch = self.state.lease_epoch
@@ -1050,6 +1078,9 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
         result.code = "CANCELED" if was_canceled else "TELEOP_SESSION_COMPLETE"
     except Exception as exc:
         result.code = str(exc)
+        if waiting_epoch is not None:
+            result.lease_rejection = LeaseRejection(self.execution_instance_id, waiting_epoch,
+                self.profile.digest, result.code)
         if result.code == "BIMANUAL_MODE_NOT_SELECTED":
             mode = self.mode_state
             self.cleanup_event(
