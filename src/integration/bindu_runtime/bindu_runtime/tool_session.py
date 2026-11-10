@@ -204,6 +204,7 @@ class ToolSession:
         self.preflight_mode = ""
         self.preflight_grasp = ""
         self.frames = {}
+        self.frame_arrivals = {}
         self.health = self.mode_state = None
         self.busy = False
         self.cancel_requested = False
@@ -364,6 +365,7 @@ class ToolSession:
         )
 
     def on_frame(self, msg):
+        entered = time.monotonic()
         if self.matches_mode(msg) and msg.side in ("left", "right"):
             # Gripper motion is coordinated separately. Accept the projected
             # axial bit only after the configured opening has measured feedback.
@@ -417,6 +419,8 @@ class ToolSession:
                 head_source_id=getattr(msg, "head_source_id", ""),
                 head_seq=int(getattr(msg, "head_seq", 0)),
             )
+
+            self.frame_arrivals[msg.side] = (self.frames[msg.side], entered)
 
     def on_tool_frame(self, msg):
         if self.input_source == "tool_pose" and self.matches_mode(msg):
