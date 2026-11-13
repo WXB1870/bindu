@@ -167,8 +167,8 @@ bool Curve::valid(const JointLimits& limits) const {
     check(limits.size()==axes.size(),"DIMENSION_MISMATCH");
     for(size_t i=0;i<axes.size();++i) {
         const auto& l=limits[i];AdaptiveStream checked(l);
-        if(cubic_initial_.size()==axes.size()) {
-            const auto initial=cubic_initial_[i];
+        if(i<cubic_initial_.size()&&cubic_initial_[i]) {
+            const auto initial=*cubic_initial_[i];
             if(!AdaptiveStream::valid_phase(l,{initial,duration,initial.j})) return false;
             continue;
         }
@@ -315,6 +315,66 @@ PreparedSegment PreparedSegment::from_curves(const Curves& curves,const JointLim
 PreparedSegment PreparedSegment::target(const JointLimits& limits,const JointState& initial,
         const std::vector<double>& goal,double start,double horizon,double stop_timeout) {
     return from_curves(fit_target(limits,initial,goal,start,horizon,stop_timeout),limits);
+}
+PreparedSegment PreparedSegment::parallel(const std::vector<PreparedSegment>& groups,const JointLimits& limits) {
+    check(!groups.empty(),"EMPTY_TRAJECTORY");
+    const double begin=groups.front().start();
+    std::vector<double> knots{begin};
+    for(const auto& group:groups) {
+        check(group.pieces()&&group.start()==begin,"PREPARED_TIME_GAP");
+        for(const auto& c:group.curves_) knots.push_back(c->end());
+    }
+    std::sort(knots.begin(),knots.end());
+    knots.erase(std::unique(knots.begin(),knots.end()),knots.end());
+    const auto split=[](std::vector<double> p,double u) {
+        std::vector<double> left{p.front()},right{p.back()};
+        while(p.size()>1) {
+            for(size_t i=1;i<p.size();++i) p[i-1]=(1-u)*p[i-1]+u*p[i];
+            p.pop_back();left.push_back(p.front());right.push_back(p.back());
+        }
+        std::reverse(right.begin(),right.end());
+        return std::make_pair(left,right);
+    };
+    Curves curves;
+    std::vector<size_t> cursor(groups.size(),0);
+    for(size_t k=1;k<knots.size();++k) {
+        auto joined=std::make_shared<Curve>(*groups.front().curves_.front());
+        joined->start=knots[k-1];joined->duration=knots[k]-knots[k-1];
+        joined->source_duration_=joined->source_elapsed_=0.;
+        joined->axes.clear();joined->cubic_initial_.clear();
+        for(size_t g=0;g<groups.size();++g) {
+            const auto& group=groups[g];
+            if(joined->start>=group.end()) {
+                // Target groups end at rest; keep the completed group fixed.
+                for(double q:group.sample(group.end()).q) {
+                    joined->axes.push_back({std::vector<double>(6,q),{0.},{0.},{0.}});
+                    joined->cubic_initial_.push_back(std::nullopt);
+                }
+                continue;
+            }
+            while(group.curves_[cursor[g]]->end()<=joined->start) ++cursor[g];
+            const auto& c=*group.curves_[cursor[g]];
+            const double clock=c.source_duration_>0.?c.source_duration_:c.duration;
+            const double offset=c.source_duration_>0.?c.source_elapsed_:0.;
+            const double lo=std::clamp((joined->start-c.start+offset)/clock,0.,1.);
+            const double hi=std::clamp((knots[k]-c.start+offset)/clock,0.,1.);
+            for(size_t axis=0;axis<c.axes.size();++axis) {
+                auto orders=c.axes[axis];
+                // Subdivide every derivative directly. Differencing nearly
+                // equal position controls on sub-nanosecond pieces is unstable.
+                for(auto& p:orders) {
+                    if(hi<1.) p=split(p,hi).first;
+                    if(lo>0.) p=split(p,lo/hi).second;
+                }
+                joined->axes.push_back(std::move(orders));
+                if(axis<c.cubic_initial_.size()&&c.cubic_initial_[axis])
+                    joined->cubic_initial_.push_back(advance_cubic(*c.cubic_initial_[axis],joined->start-c.start));
+                else joined->cubic_initial_.push_back(std::nullopt);
+            }
+        }
+        curves.push_back(std::move(joined));
+    }
+    return from_curves(curves,limits);
 }
 PreparedSegment PreparedSegment::stream_target(const JointLimits& limits,const JointState& initial,
         const std::vector<double>& goal,double start,double horizon,double stop_timeout) {

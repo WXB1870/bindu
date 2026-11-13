@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <memory>
+#include <optional>
 
 namespace bindu::execution {
 struct JointState { std::vector<double> q,v,a,j; };
@@ -31,8 +32,9 @@ struct Curve {
     bool valid(const JointLimits&) const;
     void append_axis(const Curve& axis);
 private:
+    friend class PreparedSegment;
     double source_duration_=0.,source_elapsed_=0.;
-    std::vector<State> cubic_initial_;
+    std::vector<std::optional<State>> cubic_initial_;
 };
 using Curves=std::vector<std::shared_ptr<Curve>>;
 JointState sample(const Curves&,double now);
@@ -72,6 +74,9 @@ public:
     // Deep-copy already certified curves; no mutable Curve aliases escape.
     static PreparedSegment from_curves(const Curves&,const JointLimits&);
     static PreparedSegment from_description(const std::vector<CurveDescriptor>&,const JointLimits&);
+    // Join target groups on their existing clocks, preserving each polynomial
+    // and its derivatives rather than refitting q/v/a at short phase boundaries.
+    static PreparedSegment parallel(const std::vector<PreparedSegment>&,const JointLimits&);
     std::vector<CurveDescriptor> describe() const;
     size_t axes() const noexcept { return axes_; }
     size_t pieces() const noexcept { return curves_.size(); }
