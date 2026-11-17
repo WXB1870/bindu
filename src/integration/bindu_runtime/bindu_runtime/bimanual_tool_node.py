@@ -101,6 +101,8 @@ class BimanualToolNode(RuntimeNode):
                 any(g not in self.profile.groups for g in self.groups)):
             raise ValueError('BIMANUAL_RESOURCE_LAYOUT')
         self.names=tuple(n for g in self.groups for n in self.profile.groups[g])
+        if self.input_source != 'vr':
+            self.cfg.pop('vr_ground_limit', None)
         self.worker=BimanualWorker(self.cfg,self.profile)
         self.worker_error=''
         self.worker_result=None

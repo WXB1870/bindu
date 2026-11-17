@@ -315,6 +315,13 @@ class BimanualQP:
         except (KeyError, TypeError, ValueError):
             self.close()
             raise
+        self.ground_limit = None
+        if config.get('vr_ground_limit') is not None:
+            if not self.reference_kinematics:
+                raise ValueError('VR_GROUND_LIMIT_REQUIRES_REFERENCE_KINEMATICS')
+            from .tool_geometry import GroundTargetLimit
+            self.ground_limit = GroundTargetLimit(config['demo'],
+                config['vr_ground_limit']['max_penetration_m'], self.tracking_point)
         self.collision_check = None
         if config.get('collision_scope') == 'configured_tool_geometry':
             try:
@@ -378,6 +385,8 @@ class BimanualQP:
     def capture(self, feedback, grasp_mode=None, *, reference=None, commit_grasp=True):
         self.captured = False
         self.target_sample = None
+        if getattr(self, 'ground_limit', None) is not None:
+            self.ground_limit.reset()
         if not self.handle:
             raise ValueError('BIMANUAL_CLOSED')
         measured_axial=self.cfg.get('grasp_reference_source')=='measured_axial'
@@ -1009,6 +1018,8 @@ class BimanualQP:
         elif tool_feedback is not None:
             raise ValueError('BIMANUAL_TOOL_FEEDBACK_REQUIRES_REFERENCE_KINEMATICS')
         target = np.ascontiguousarray(target, dtype=np.float64).reshape(4,4)
+        if getattr(self, 'ground_limit', None) is not None:
+            target = self.ground_limit.project(target, measured_tool)
         out = np.empty(len(self.names), dtype=np.float64)
         metrics = np.empty(3, dtype=np.float64)
         if self.tracking:
@@ -1029,6 +1040,10 @@ class BimanualQP:
                         velocity[:3] = (target[:3,3]+target[:3,:3]@self.tracking_point-
                             previous[:3,3]-previous[:3,:3]@self.tracking_point)/gap
                         velocity[3:] = pin.log3(target[:3,:3] @ previous[:3,:3].T)/gap
+                        if (getattr(self, 'ground_limit', None) is not None and
+                                self.ground_limit.release_delta is not None):
+                            # A mapping rebase is not a hand-velocity impulse.
+                            velocity[2] = self.ground_limit.release_delta/gap
             native_started = time.perf_counter()
             tracking_tool = measured_tool if self.tracking_feedback in ('measured', 'measured_task') else None
             if self.tracking_feedback in ('measured_task','measured_shared'):

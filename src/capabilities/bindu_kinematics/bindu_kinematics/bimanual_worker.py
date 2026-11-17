@@ -213,6 +213,9 @@ def _run(config, profile, requests, results, preload_path_checks=False, grasp_ch
                 if operation=='solve':
                     diagnostic=dict(getattr(solver,'last_geometry_step',None) or {'scale':1.},
                                     timing=getattr(solver,'last_timing',None), solve_span=solve_span)
+                    ground=getattr(solver,'ground_limit',None)
+                    if not independent and ground is not None:
+                        diagnostic['ground_target_limit']=ground.diagnostic
                     results.put(('diagnostic',token,diagnostic))
                 elif operation in ('capture','independent_capture'):
                     results.put(('grasp',token,(solver.rigid_grasp_q,solver.rigid_grasp_reference,
