@@ -180,8 +180,8 @@ class GroundLiftTests(unittest.TestCase):
 class ToolRecoveryTests(unittest.IsolatedAsyncioTestCase):
     def test_measured_entry_reuses_existing_tolerance_without_widening_target_limits(self):
         import math
-        source=Path(__file__).resolve().parents[2]/'src/integration/bindu_runtime/bindu_runtime/bimanual_tool_node.py'
-        node=next(n for n in ast.parse(source.read_text()).body if isinstance(n,ast.ClassDef) and n.name=='BimanualToolNode')
+        source=Path(__file__).resolve().parents[2]/'src/integration/bindu_runtime/bindu_runtime/tool_session.py'
+        node=next(n for n in ast.parse(source.read_text()).body if isinstance(n,ast.ClassDef) and n.name=='ToolSession')
         method=next(n for n in node.body if getattr(n,'name','')=='check')
         scope=dict(math=math,seconds=lambda v:v,MODE_STATE_MAX_AGE=1.)
         exec(compile(ast.Module(body=[method],type_ignores=[]),str(source),'exec'),scope)
@@ -200,8 +200,8 @@ class ToolRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     def owner(self):
         from bindu_runtime.stop_evidence import stop_feedback_matches
-        source=Path(__file__).resolve().parents[2]/'src/integration/bindu_runtime/bindu_runtime/bimanual_tool_node.py'
-        node=next(n for n in ast.parse(source.read_text()).body if isinstance(n,ast.ClassDef) and n.name=='BimanualToolNode')
+        source=Path(__file__).resolve().parents[2]/'src/integration/bindu_runtime/bindu_runtime/tool_session.py'
+        node=next(n for n in ast.parse(source.read_text()).body if isinstance(n,ast.ClassDef) and n.name=='ToolSession')
         methods=[n for n in node.body if getattr(n,'name','') in ('recovery_evidence','recover')]
         scope=dict(stop_feedback_matches=stop_feedback_matches,seconds=lambda v:v,
             joints_at_rest=lambda joints,names,tol:len(joints.velocity)==len(names) and all(abs(v)<=tol for v in joints.velocity))
@@ -280,7 +280,7 @@ class WorkerReceiptTests(unittest.TestCase):
             with self.subTest(error=type(error).__name__):
                 requests=Mock();requests.get.side_effect=error
                 results=queue.Queue();solver=SimpleNamespace(close=Mock())
-                with patch('bindu_kinematics.bimanual.BimanualQP',return_value=solver), \
+                with patch.dict('sys.modules', {'bindu_kinematics.bimanual': SimpleNamespace(BimanualQP=lambda *a:solver)}), \
                         patch('bindu_kinematics.bimanual_worker.gc.collect'), \
                         patch('bindu_kinematics.bimanual_worker.gc.freeze'):
                     _run({},None,requests,results)

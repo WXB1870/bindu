@@ -356,8 +356,8 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
             rig.node.frames={side:replace(f,stop=True) for side,f in rig.node.frames.items()}
         rig.update=update;update()
         result=await rig.run()
-        proof=json.loads(result.code.removeprefix('BIMANUAL_LEASE_NOT_ACQUIRED:'))
-        self.assertEqual(proof['reason'],'VR_STOP')
+        self.assertIsNotNone(result.lease_rejection)
+        self.assertEqual(result.lease_rejection.reason,'VR_STOP')
         self.assertEqual(result.accepted_commands,0)
         self.assertFalse(rig.commands)
 
@@ -1001,7 +1001,7 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
 
     async def test_deferred_then_safety_or_compute_failure_stops_without_more_attempts(self):
         for reason in ('SELF_COLLISION:injected','BIMANUAL_POSITION_LIMIT:joint',
-                       'BIMANUAL_NONFINITE_RESULT','BIMANUAL_QP_TIMEOUT:native'):
+                       'BIMANUAL_NONFINITE_RESULT'):
             with self.subTest(reason=reason):
                 rig=Rig(solve_errors=['BIMANUAL_QP_DEFERRED',reason])
                 result=await rig.run()

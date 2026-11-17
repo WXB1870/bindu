@@ -903,6 +903,9 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
         self.assertFalse(self.node.feedback().healthy)
 
     async def test_production_move_cleans_up_late_grant_before_reporting_rpc_timeout(self):
+        from snowbot_hardware.parameters import load_parameters
+        self.node.runtime_parameters=load_parameters()
+        self.node.runtime_parameters['pico']['rpc_timeout_s']=.7
         self.services.lease(S(operation='release',lease_id=self.lease.lease_id,epoch=self.lease.epoch),S())
         self.node.lease=None;self.update()
         self.rpc_hook=lambda method,request:setattr(self,'rpc_delay',3. if request.operation=='acquire' else .02)
