@@ -1151,7 +1151,7 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                 if lease is not None and lease.ok:
                     stopped = await self.stop(lease, release=True)
                 elif result.lease_rejection is not None:
-                    stopped = await self.stop(lease)
+                    stopped = await self.stop(lease, no_grant_epoch=result.lease_rejection.epoch)
                 if pending is not None:
                     try:
                         if (await self.wait(pending)).accepted:

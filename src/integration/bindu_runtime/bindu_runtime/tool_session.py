@@ -673,8 +673,8 @@ class ToolSession:
         instance_id = self.execution_instance_id
         requested = self.now()
         deadline = time.monotonic() + self.profile.stop_timeout + 0.5
-        if not lease.lease_id:
-            future = None  # A rejected acquisition only needs fresh idle evidence.
+        if lease is None or not lease.lease_id:
+            future = None  # Without a granted lease, only fresh idle evidence is needed.
         elif release:
             future = self.lease_client.call_async(
                 Lease.Request(
@@ -769,10 +769,11 @@ class ToolSession:
             except Exception:
                 pass  # The retained field remains inspectable if logging also fails.
 
-    async def stop(self, lease, release=False, *, request=None):
+    async def stop(self, lease, release=False, *, request=None, no_grant_epoch=None):
         instance_id = self.execution_instance_id
         requested = self.now()
-        expected_epoch = lease.epoch + 1 if release else lease.epoch
+        expected_epoch = no_grant_epoch if lease is None else lease.epoch + int(release)
+        lease_active = lease is not None and bool(lease.lease_id) and not release
         revoked_epoch = None
         reason = "DEADLINE_EXPIRED"
         try:
@@ -814,7 +815,7 @@ class ToolSession:
                     s,
                     instance_id=instance_id,
                     epoch=expected_epoch,
-                    lease_active=bool(lease.lease_id) and not release,
+                    lease_active=lease_active,
                     profile_hash=self.profile.digest,
                     simulated=self.simulation,
                     requested=requested,
@@ -828,11 +829,11 @@ class ToolSession:
                     ),
                 ):
                     self.stop_barrier = dict(instance_id=instance_id, epoch=expected_epoch,
-                        lease_active=bool(lease.lease_id) and not release, requested=requested)
+                        lease_active=lease_active, requested=requested)
                     self.execution_epoch = expected_epoch
                     self.stop_evidence = dict(
                         instance_id=instance_id, epoch=expected_epoch,
-                        lease_active=bool(lease.lease_id) and not release,
+                        lease_active=lease_active,
                         requested=requested, failed=False,
                     )
                     return True
@@ -840,7 +841,7 @@ class ToolSession:
                 # loop. Keep only that still-owned lease alive while braking;
                 # expiry/revocation is never accepted as same-lease rest.
                 if (
-                    not release
+                    lease_active
                     and time.monotonic() >= next_renewal
                     and s
                     and s.instance_id == instance_id
@@ -883,7 +884,7 @@ class ToolSession:
             )
         self.stop_unconfirmed = True
         self.stop_barrier = dict(instance_id=instance_id, epoch=expected_epoch,
-            lease_active=bool(lease.lease_id) and not release, requested=requested)
+            lease_active=lease_active, requested=requested)
         s = self.state
         self.cleanup_event(
             "BIMANUAL_STOP_UNCONFIRMED",

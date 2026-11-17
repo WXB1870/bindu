@@ -321,6 +321,8 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
                 update()
                 rig.node.busy=False
                 self.assertTrue(rig.node.start(rig.task_id, rig.node.mode_state.mode, rig.duration))
+                rig.node.lease_client.call_async=Mock(wraps=rig.lease)
+                rig.node.control_client.call_async=Mock(wraps=rig.hold)
                 result=await rig.run()
                 if outcome=='arrives':
                     self.assertTrue(result.success,result.code)
@@ -333,6 +335,40 @@ class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
                         stop='VR_STOP',cancel='CANCELED')[outcome]))
                     self.assertEqual(rig.engine.epoch,baseline_epoch)
                     self.assertFalse(rig.commands)
+                    rig.node.lease_client.call_async.assert_not_called()
+                    rig.node.control_client.call_async.assert_not_called()
+                    self.assertEqual(result.code,proof['reason'])
+                    self.assertFalse(rig.node.stop_unconfirmed)
+                    self.assertEqual(result.stop_evidence['epoch'],baseline_epoch)
+                    self.assertFalse(result.stop_evidence['lease_active'])
+                    self.assertFalse(any(e[0]=='BIMANUAL_CLEANUP_FAILED' for e in rig.events))
+                    rig.update=original_update
+                    rig.update()
+                    self.assertTrue(rig.node.start(rig.task_id,rig.node.mode_state.mode,rig.duration))
+                    restarted=await rig.run()
+                    self.assertTrue(restarted.success,restarted.code)
+
+    async def test_prelease_exit_requires_fresh_rest_from_the_original_scope(self):
+        for fault in ('instance','epoch','stale','moving'):
+            with self.subTest(fault=fault):
+                rig=Rig();original_update=rig.update;baseline_epoch=rig.engine.epoch
+                def update():
+                    original_update()
+                    del rig.node.frames['right']
+                    if not rig.step:return
+                    rig.node.cancel_requested=True
+                    if fault=='instance':rig.node.state.instance_id='replacement'
+                    elif fault=='epoch':rig.node.state.lease_epoch=baseline_epoch+1
+                    elif fault=='stale':rig.node.state.feedback_stamp=9.
+                    else:rig.node.state.joints.velocity=[.1]*len(rig.node.names)
+                rig.update=update;update()
+                result=await rig.run()
+                self.assertTrue(rig.node.stop_unconfirmed)
+                self.assertIn('STOP_UNCONFIRMED',result.code)
+                self.assertIsNone(result.stop_evidence)
+                self.assertEqual(rig.engine.epoch,baseline_epoch)
+                self.assertFalse(rig.commands)
+                self.assertFalse(any(e[0]=='BIMANUAL_CLEANUP_FAILED' for e in rig.events))
 
     async def test_restart_waits_for_new_pair_instead_of_consuming_old_stop_projection(self):
         rig=Rig();original=rig.update

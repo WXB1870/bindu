@@ -835,6 +835,41 @@ class PicoStopEvidence(unittest.IsolatedAsyncioTestCase,ExecutionFixture):
         self.assertEqual(self.node.confirmed_stop['epoch'],self.e.epoch)
         self.node.stopped.assert_not_awaited()
 
+    async def test_local_cancel_accepts_pause_receipt_while_arm_feedback_is_moving(self):
+        self.overrides.update(state='CANCELED',code='PAUSE_CONFIRMED',
+            joints=S(name=list(self.p.limits),position=list(self.e.feedback.positions.values()),
+                     velocity=[.03]*len(self.p.limits)))
+        self.tool()
+        await self.node.cancel_tool()
+        self.assertIsNone(self.node.tool_result)
+        self.assertIsNone(self.node.stop_request)
+        self.assertEqual(self.node.confirmed_stop['epoch'],self.e.epoch)
+        self.assertTrue(self.node.feedback().pause_confirmed)
+        self.assertFalse(self.node.feedback().stopped)
+
+    async def test_local_cancel_rejects_invalid_pause_scope_and_unconfirmed_motion(self):
+        for fault in ('instance','epoch','stale','receipt_age','ordinary_cancel'):
+            with self.subTest(fault=fault):
+                self.node.stop_request=None;self.node.confirmed_stop=None
+                self.overrides=dict(state='CANCELED',code='PAUSE_CONFIRMED',lease_active=False,
+                    joints=S(name=list(self.p.limits),position=list(self.e.feedback.positions.values()),
+                             velocity=[.03]*len(self.p.limits)))
+                self.update()
+                proof=dict(instance_id='original',epoch=self.e.epoch,lease_active=False,
+                           requested=self.clock-.1,failed=False)
+                if fault=='instance':self.node.state.instance_id='replacement'
+                elif fault=='epoch':self.node.state.lease_epoch+=1
+                elif fault=='stale':self.node.state.feedback_stamp=self.clock-1.
+                elif fault=='receipt_age':proof['requested']=self.clock
+                else:self.node.state.code='CANCELED'
+                self.node.lease=None
+                self.node.tool=S(cancel=Mock(),execution_instance_id='original',execution_epoch=self.e.epoch)
+                self.node.tool_result=self.future(SessionResult(simulated=True,code='CANCELED',stop_evidence=proof))
+                with self.assertRaisesRegex(RuntimeError,'PICO_STOP_UNCONFIRMED'):
+                    await self.node.cancel_tool()
+                self.assertIsNotNone(self.node.tool_result)
+                self.assertIsNone(self.node.confirmed_stop)
+
     async def delayed_session(self, delay):
         self.node.lease = None
         session=self.new_session()
