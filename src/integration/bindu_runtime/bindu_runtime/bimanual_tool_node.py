@@ -1087,6 +1087,7 @@ class BimanualToolNode(RuntimeNode):
                                         ('accepted_reference' if self.cfg.get('reference_kinematics') else 'measured'),
                                     'tracking_feedback':self.cfg.get('tracking_feedback','measured'),
                                     'geometry_step_scale':geometry['scale'] if geometry else 1.,
+                                    'ground_target_limit':geometry.get('ground_target_limit') if geometry else None,
                                     'admission':admission,
                                     'teleop_mode':mode.mode,'recovery_scale':metrics[2],
                                     'input_stamp':work_stamp,'input_seq':work_seq,'integration_dt':work_dt,

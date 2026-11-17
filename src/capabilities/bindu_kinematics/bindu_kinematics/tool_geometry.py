@@ -245,10 +245,11 @@ class GroundTargetLimit:
     This limits desired poses only, independently of collision-scene policy.
     Its mapping state is not a joint reference or a measured grasp anchor.
     """
-    def __init__(self, recipe, depth, tracking_point):
+    def __init__(self, recipe, depth, tracking_point, *, points=None):
         if isinstance(depth, bool) or not np.isfinite(depth):
             raise ValueError('VR_GROUND_LIMIT_DEPTH')
-        self.points = pan_corners(recipe)
+        self.points = (pan_corners(recipe) if points is None else
+                       np.c_[points, np.ones(len(points))])
         self.floor = float(recipe['ground']['z_in_base_m'])
         self.depth = float(depth)
         self.point = np.asarray(tracking_point)

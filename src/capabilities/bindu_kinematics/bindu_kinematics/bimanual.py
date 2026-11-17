@@ -321,7 +321,8 @@ class BimanualQP:
                 raise ValueError('VR_GROUND_LIMIT_REQUIRES_REFERENCE_KINEMATICS')
             from .tool_geometry import GroundTargetLimit
             self.ground_limit = GroundTargetLimit(config['demo'],
-                config['vr_ground_limit']['max_penetration_m'], self.tracking_point)
+                config['vr_ground_limit']['max_penetration_m'], self.tracking_point,
+                points=config['vr_ground_limit'].get('points_in_tool_m'))
         self.collision_check = None
         if config.get('collision_scope') == 'configured_tool_geometry':
             try:

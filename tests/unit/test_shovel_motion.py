@@ -64,6 +64,14 @@ class GroundTargetLimitTests(unittest.TestCase):
         self.assertAlmostEqual(limit.project(self.pose(-.049),actual)[2,3],.151)
         self.assertAlmostEqual(limit.release_delta,.001)
 
+    def test_explicit_geometry_uses_tool_frame_points_instead_of_legacy_box(self):
+        points=np.array([[0.,0.,-1.2],[.3,.2,-1.1],[-.1,-.2,-1.]])
+        limit=GroundTargetLimit(dict(ground=dict(z_in_base_m=0.)),
+                               -.1,np.zeros(3),points=points)
+        out=limit.project(self.pose(1.),self.pose(1.))
+        self.assertAlmostEqual(out[2,3],1.3)
+        self.assertAlmostEqual(limit.height(out),.1)
+
     def test_rotation_about_tracking_point_is_not_upward_hand_input(self):
         limit=self.limiter();limit.point=np.array([.2,0.,0.])
         limit.project(self.pose(-.2),self.pose())

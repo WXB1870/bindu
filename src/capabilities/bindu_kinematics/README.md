@@ -44,7 +44,7 @@ PY
 - `measured_grasp_policy` 默认 `enforce`，保留实测握持超差保护；仅在已声明未共同夹持实体工具的临时测试中选择 `unheld_test`。它只跳过实测握持几何误差判据，原生双臂耦合、实际关节限位、参考跟踪、碰撞和停止保护继续执行；接管事件记录所选策略。
 - 工具速度前馈只使用已处理输入；换握／重捕获清空历史。姿态参考余量由 `posture_reference_margin_rad` 配置，实际姿态边界仍独立检查。
 
-- VR工具会话可配置 `vr_ground_limit.max_penetration_m`（m，有符号；负值表示地面以上的净空，如-0.1为离地10cm；缺省不启用），要求 `reference_kinematics=true`。用 `demo.pan_size_m`／`pan_center_m` 的8角点和 `demo.ground.z_in_base_m` 限制工具目标最低点；独立于碰撞场景的 `geometry_kind` 与 `ground_policy`。被阻挡的下探输入不累积，首次上抬以同次实测工具高度解除残余下压目标，释放时的映射修正不作为速度前馈；重捕获清空偏移。运行节点只在VR输入启用，普通双臂不使用该工具限幅。诊断 `ground_target_limit` 区分原始／修正／实测模型高度、映射偏移和释放状态。它不改变握持、碰撞、跟随与停止保护，也不保证实物接触力或执行插值的全程最低高度；地面和铲头代理须现场标定。
+- VR工具会话可配置 `vr_ground_limit.max_penetration_m`（m，有符号；负值表示地面以上的净空，如-0.1为离地10cm；缺省不启用），要求 `reference_kinematics=true`。可用 `vr_ground_limit.points_in_tool_m` 指定最终工具在控制工具坐标系下的点集；未配置时使用 `demo.pan_size_m`／`pan_center_m` 的8角点。结合 `demo.ground.z_in_base_m` 限制工具目标最低点；独立于碰撞场景的 `geometry_kind` 与 `ground_policy`。被阻挡的下探输入不累积，首次上抬以同次实测工具高度解除残余下压目标，释放时的映射修正不作为速度前馈；重捕获清空偏移。运行节点只在VR输入启用，普通双臂不使用该工具限幅。诊断 `ground_target_limit` 区分原始／修正／实测模型高度、映射偏移和释放状态。它不改变握持、碰撞、跟随与停止保护，也不保证实物接触力或执行插值的全程最低高度；地面和铲头代理须现场标定。
 - 在线几何检查覆盖配置内的机器人、工具、地面与箱体，并沿候选关节段离散采样；它用于拒绝危险候选，不提供主动绕障或连续碰撞保证。
 - 工具几何可配置`demo.shaft_contact_endpoint_tolerance_m`，默认0。接触区端点在该余量内越出模型杆身时，碰撞查询只豁免接触区与杆身的交集；杆长、杆径和其他身体部位的完整杆件检查保持。超过余量、无交集或非法数值仍报`INVALID_SHAFT_CONTACT_BAND`，不放宽工具／身体净距或目标有效期。
 
