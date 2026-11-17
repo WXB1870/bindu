@@ -246,7 +246,7 @@ class GroundTargetLimit:
     Its mapping state is not a joint reference or a measured grasp anchor.
     """
     def __init__(self, recipe, depth, tracking_point):
-        if isinstance(depth, bool) or not np.isfinite(depth) or depth < 0:
+        if isinstance(depth, bool) or not np.isfinite(depth):
             raise ValueError('VR_GROUND_LIMIT_DEPTH')
         self.points = pan_corners(recipe)
         self.floor = float(recipe['ground']['z_in_base_m'])

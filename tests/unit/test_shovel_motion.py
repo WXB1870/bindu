@@ -50,11 +50,19 @@ class GroundTargetLimitTests(unittest.TestCase):
         np.testing.assert_array_equal(out[:3,:3],rotated[:3,:3])
 
     def test_reset_clears_mapping_and_configured_depth_is_respected(self):
-        for depth in (.03,.05):
+        for depth in (.03,.05,0.,-.1):
             limit=self.limiter(depth)
             self.assertAlmostEqual(limit.project(self.pose(-.2),self.pose())[2,3],-depth)
             limit.reset()
             np.testing.assert_allclose(limit.project(self.pose(.1),self.pose(.1)),self.pose(.1))
+
+    def test_negative_depth_keeps_clearance_and_releases_on_first_lift(self):
+        limit=self.limiter(-.1);actual=self.pose(.15)
+        limit.project(self.pose(.15),actual)
+        self.assertAlmostEqual(limit.project(self.pose(.05),actual)[2,3],.1)
+        self.assertAlmostEqual(limit.project(self.pose(-.05),actual)[2,3],.1)
+        self.assertAlmostEqual(limit.project(self.pose(-.049),actual)[2,3],.151)
+        self.assertAlmostEqual(limit.release_delta,.001)
 
     def test_rotation_about_tracking_point_is_not_upward_hand_input(self):
         limit=self.limiter();limit.point=np.array([.2,0.,0.])
