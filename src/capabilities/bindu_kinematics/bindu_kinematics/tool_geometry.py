@@ -200,7 +200,9 @@ class GroundTargetLimit:
         out = raw.copy()
         out[2, 3] += self.offset
         self.release_delta = None
-        if self.blocked and dz > 0:
+        # Reconstructing a fixed tracking point during rotation can leave
+        # roundoff in z; it must not trigger the measured-height rebase.
+        if self.blocked and dz > 1e-12:
             # Remove remaining nominal penetration without resetting joint state.
             release = max(0., self.height(measured)+dz-self.height(out))
             self.offset += release

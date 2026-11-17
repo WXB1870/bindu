@@ -64,6 +64,30 @@ class GroundTargetLimitTests(unittest.TestCase):
         limit.project(rotated,self.pose())
         self.assertIsNone(limit.release_delta)
 
+    def test_rotation_roundoff_does_not_release_but_small_lift_does(self):
+        rng=np.random.default_rng(20261117)
+        for depth in (.03,.05):
+            for _ in range(500):
+                limit=self.limiter(depth);limit.point=rng.uniform(-.5,.5,3)
+                raw=self.pose(-.2);actual=self.pose()
+                limit.project(raw,actual)
+                rotated=raw.copy()
+                rotated[:3,:3]=Rotation.from_rotvec(rng.uniform(-.1,.1,3)).as_matrix()
+                rotated[:3,3]+=(np.eye(3)-rotated[:3,:3])@limit.point
+                out=limit.project(rotated,actual)
+                self.assertIsNone(limit.release_delta)
+                self.assertTrue(limit.blocked)
+                self.assertGreaterEqual(limit.height(out),-depth-1e-12)
+                np.testing.assert_array_equal(out[:2],rotated[:2])
+                np.testing.assert_allclose(limit.project(rotated,actual),out,atol=1e-14)
+                # A sub-micrometre lift still releases on its very first frame.
+                previous_height=limit.height(out)
+                rotated[2,3]+=1e-7
+                out=limit.project(rotated,actual)
+                self.assertAlmostEqual(limit.release_delta,1e-7,places=14)
+                self.assertGreaterEqual(limit.height(out),1e-7-1e-14)
+                self.assertGreaterEqual(limit.height(out),previous_height+1e-7-1e-14)
+
 
 class ShovelGeometryTests(unittest.TestCase):
     @classmethod
