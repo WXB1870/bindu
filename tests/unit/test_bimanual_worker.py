@@ -13,7 +13,7 @@ from bindu_kinematics.bimanual_worker import BimanualWorker
 class GroundLiftTests(unittest.TestCase):
     def config(self):
         import json
-        path=package_share('snowbot_bringup')/'config/robots/snowbot/bimanual_snowbot_real.json'
+        path=package_share('snowbot_bringup')/'config/robots/snowbot/model/bimanual_snowbot_real.json'
         return json.loads(path.read_text())['ground_recovery']
 
     def test_replay_geometry_height_and_relative_error_use_the_actual_flange_mount(self):
@@ -70,7 +70,7 @@ class GroundLiftTests(unittest.TestCase):
         self.assertTrue(np.all(target>=bounds[:,0]) and np.all(target<=bounds[:,1]))
         self.assertLessEqual(1.875*np.max(np.abs(target-start))/plan['duration_s'],lift.config['max_joint_speed_rad_s']+1e-9)
         from bindu_contracts.profile import Profile
-        profile=Profile.load(package_share('snowbot_bringup')/'config/robots/snowbot/snowbot_real_position.json')
+        profile=Profile.load(package_share('snowbot_bringup')/'config/robots/snowbot/model/snowbot_real_position.json')
         for name,travel in zip(names,np.abs(target-start)):
             self.assertLessEqual(1.875*travel/plan['duration_s'],profile.speed(name))
             self.assertLessEqual(10*np.sqrt(3)/3*travel/plan['duration_s']**2,profile.acceleration(name))
@@ -654,7 +654,7 @@ class PrepareLimitReferenceTests(unittest.TestCase):
         import json,math
         from pathlib import Path
         root=package_share('snowbot_bringup')/'config'
-        for name in ('robots/snowbot/bimanual_snowbot_real.json','examples/snowbot/bimanual_snowbot_shovel.json'):
+        for name in ('robots/snowbot/model/bimanual_snowbot_real.json','examples/snowbot/bimanual_snowbot_shovel.json'):
             cfg=json.loads((root/name).read_text())
             self.assertAlmostEqual(cfg['posture_reference_margin_rad'],.01+math.radians(1.))
             self.assertEqual(cfg['posture_policy']['reference'],'initial_capture')

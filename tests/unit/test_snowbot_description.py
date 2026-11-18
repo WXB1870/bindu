@@ -66,7 +66,7 @@ class SnowbotDescription(unittest.TestCase):
     def test_profiles_never_exceed_updated_model(self):
         model=ET.parse(DESCRIPTION/'urdf/snowbot_control.urdf').getroot()
         for name in ('examples/snowbot/snowbot_sim.json','examples/snowbot/snowbot_shovel_sim.json',
-                     'robots/snowbot/snowbot_real_position.json','examples/snowbot/snowbot_vendor_position.json'):
+                     'robots/snowbot/model/snowbot_real_position.json','examples/snowbot/snowbot_vendor_position.json'):
             profile=Profile.load(CONFIG/name)
             model=ET.parse(DESCRIPTION/'urdf/snowbot_control.urdf').getroot()
             for joint,(lo,hi) in profile.limits.items():
@@ -80,7 +80,7 @@ class SnowbotDescription(unittest.TestCase):
         from bindu_runtime.robot_setup import RobotSetup
         packages={'bindu_description':DESCRIPTION,'bindu_runtime':CONFIG.parent}
         for filename,model in (('examples/snowbot/robot_snowbot.json','snowbot_control.urdf'),
-                               ('robots/snowbot/robot_snowbot_real.json','snowbot_control.urdf')):
+                               ('robots/snowbot/model/robot_snowbot_real.json','snowbot_control.urdf')):
             selection=RobotSetup.load(CONFIG/filename,packages)
             self.assertEqual(selection.urdf,DESCRIPTION/'urdf'/model)
             self.assertEqual(selection.display_urdf,DESCRIPTION/'urdf/snowbot_display.urdf')
@@ -122,7 +122,7 @@ class ModelRoundingTests(unittest.TestCase):
     def setUp(self):
         from bindu_runtime.robot_setup import RobotSetup
         self.setup=RobotSetup
-        self.selection=RobotSetup.load(package_share("snowbot_bringup")/'config/robots/snowbot/robot_snowbot_real.json',
+        self.selection=RobotSetup.load(package_share("snowbot_bringup")/'config/robots/snowbot/model/robot_snowbot_real.json',
             {'bindu_description':DESCRIPTION,'bindu_runtime':CONFIG.parent})
 
     def load_modified_display(self, tag, attribute, value):
@@ -133,7 +133,7 @@ class ModelRoundingTests(unittest.TestCase):
             display.find(f"joint[@name='arm_r_joint_1']/{tag}").set(attribute,value)
             display.write(folder/'snowbot_display.urdf')
             (folder/'tool.json').write_bytes(self.selection.tool_config.read_bytes())
-            selection=json.loads((package_share("snowbot_bringup")/'config/robots/snowbot/robot_snowbot_real.json').read_text())
+            selection=json.loads((package_share("snowbot_bringup")/'config/robots/snowbot/model/robot_snowbot_real.json').read_text())
             selection['model'].update(urdf='snowbot_control.urdf',display_urdf='snowbot_display.urdf')
             selection['profile']=str(self.selection.profile_path)
             selection['teleop']['tool']='tool.json'

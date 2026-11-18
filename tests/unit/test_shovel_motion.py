@@ -175,7 +175,7 @@ class ShovelGeometryTests(unittest.TestCase):
 
     def test_measured_band_intersects_physical_rod_without_widening_contact(self):
         from bindu_kinematics.tool_geometry import make_collision_checker
-        cfg=load_tool_config(package_share("snowbot_bringup")/'config/robots/snowbot/bimanual_snowbot_real.json')
+        cfg=load_tool_config(package_share("snowbot_bringup")/'config/robots/snowbot/model/bimanual_snowbot_real.json')
         recipe=cfg['demo'];recipe['left_grip_in_tool_m']=self.recipe['left_grip_in_tool_m']
         checker=make_collision_checker(self.urdf,recipe,conservative_convex=True)
         right=[n for n,b in recipe['shaft_contacts'].items() if b['grip']=='right']
@@ -258,7 +258,7 @@ class ShovelGeometryTests(unittest.TestCase):
     def test_real_recipe_has_no_obsolete_virtual_rod_in_display(self):
         import tempfile,xml.etree.ElementTree as ET
         from bindu_teleoperation.vr.model import prepare_model
-        path=package_share("snowbot_bringup")/'config/robots/snowbot/bimanual_snowbot_real.json'
+        path=package_share("snowbot_bringup")/'config/robots/snowbot/model/bimanual_snowbot_real.json'
         self.assertEqual(json.loads(path.read_text())['demo']['geometry_kind'],'none')
         with tempfile.TemporaryDirectory() as directory:
             prepare_model(self.urdf,directory,path)
@@ -362,7 +362,7 @@ class ShovelGeometryTests(unittest.TestCase):
         self.assertLess(result['min_tool_ground_clearance_m'],.05)
 
     def test_real_deployment_relative_grip_acceptance_is_one_cm(self):
-        config=load_tool_config(package_share("snowbot_bringup")/'config/robots/snowbot/bimanual_snowbot_real.json')
+        config=load_tool_config(package_share("snowbot_bringup")/'config/robots/snowbot/model/bimanual_snowbot_real.json')
         self.assertEqual(config['demo']['acceptance']['max_grip_error_m'],.01)
         reference=dict(t=0.,flanges={config['left_frame']:np.linalg.inv(np.array(config['left_to_tool']).reshape(4,4)),
                                     config['right_frame']:np.linalg.inv(np.array(config['right_to_tool']).reshape(4,4))})

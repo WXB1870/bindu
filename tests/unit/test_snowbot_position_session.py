@@ -420,7 +420,7 @@ class PauseHandoffTests(unittest.TestCase):
     def test_configured_waist_stop_tolerance_accepts_recorded_residual_after_rest(self):
         from bindu_contracts.profile import Profile
         self.enable_rest_window()
-        selected = Profile.load(package_share('snowbot_bringup')/'config/robots/snowbot/snowbot_real_position.json')
+        selected = Profile.load(package_share('snowbot_bringup')/'config/robots/snowbot/model/snowbot_real_position.json')
         self.profile = replace(self.profile, stop_position_tolerances=selected.stop_position_tolerances)
         self.io.profile = self.engine.profile = self.profile
         self.assertEqual(self.profile.stop_position_tolerances,
@@ -611,7 +611,7 @@ class RealResourceTests(unittest.TestCase):
         except ImportError as exc:
             self.skipTest('Optional native QP environment required: '+str(exc))
         base = package_share('snowbot_bringup')/'config/robots/snowbot'
-        cfg = load_tool_config(base/'bimanual_snowbot_real.json')
+        cfg = load_tool_config(base/'model/bimanual_snowbot_real.json')
         self.assertEqual(tuple(cfg['resource_groups']), ('waist','left_arm','right_arm'))
         self.assertEqual(cfg['shared_motion_weight'], .1)
         cfg['urdf'] = str(package_share("snowbot_description")/'urdf/snowbot_control.urdf')
@@ -1378,7 +1378,7 @@ class TargetWireTests(unittest.TestCase):
             create_subscription=Mock(), create_publisher=Mock(), create_service=Mock())
         modules['std_srvs.srv']=S(Trigger=object)
         with patch.dict('sys.modules', modules):
-            node.profile_path = str(package_share('snowbot_bringup')/'config/robots/snowbot/snowbot_real_position.json')
+            node.profile_path = str(package_share('snowbot_bringup')/'config/robots/snowbot/model/snowbot_real_position.json')
             created = PositionSessionDevices(node, self.rig.profile)
         qos=node.create_subscription.call_args_list[0].args[3]
         self.assertEqual(qos.depth,1)

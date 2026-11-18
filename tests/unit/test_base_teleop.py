@@ -18,7 +18,7 @@ from bindu_runtime.teleop_deployment import load_deployment
 
 
 SHARE = ROOT/'src/integration/bindu_runtime'
-CONFIG = package_share("snowbot_bringup")/'config/robots/snowbot/snowbot_base.json'
+CONFIG = package_share("snowbot_bringup")/'config/robots/snowbot/devices/snowbot_base.json'
 
 
 class BaseTests(unittest.TestCase):

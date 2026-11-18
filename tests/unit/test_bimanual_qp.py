@@ -204,7 +204,7 @@ class InitialCollisionRecoveryTests(unittest.TestCase):
     def test_recorded_collision_has_a_bounded_exit_and_strict_remaining_path(self):
         from bindu_kinematics.tool_geometry import make_collision_checker
         base=package_share('snowbot_bringup')/'config/robots/snowbot'
-        config=load_tool_config(base/'bimanual_snowbot_real.json')
+        config=load_tool_config(base/'model/bimanual_snowbot_real.json')
         pico=load_mode_config(base/'teleop.json','simulation')
         feedback=json.loads((ROOT/'tests/config/teleoperation/snowbot_prepare_collision.json').read_text())['feedback']
         description=package_share('snowbot_description')/'urdf'
@@ -502,7 +502,7 @@ class CandidateGeometryBacktracking(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.config=load_tool_config(package_share("snowbot_bringup")/'config/robots/snowbot/bimanual_snowbot_real.json')
+        cls.config=load_tool_config(package_share("snowbot_bringup")/'config/robots/snowbot/model/bimanual_snowbot_real.json')
         cls.config['urdf']=str(package_share("snowbot_description")/'urdf/snowbot_control.urdf')
         cls.config['demo']['max_grasp_penetration_m']=.0005
         # These historical collision fixtures exercise the optional contact
@@ -511,7 +511,7 @@ class CandidateGeometryBacktracking(unittest.TestCase):
         # Freeze the origin-task semantics of these historical fault fixtures.
         cls.config['tool_tracking_point_in_tool_m']=[0.,0.,0.]
         cls.config.pop('coupled_locked_joints',None)
-        cls.profile=Profile.load(package_share("snowbot_bringup")/'config/robots/snowbot/snowbot_real_position.json')
+        cls.profile=Profile.load(package_share("snowbot_bringup")/'config/robots/snowbot/model/snowbot_real_position.json')
         recorded=json.loads((ROOT/'tests/config/teleoperation/snowbot_candidate_steps.json').read_text())
         cls.config.update(recorded['recorded_config'])
         # Preserve the original geometry fixtures independently of live thresholds.
@@ -1461,7 +1461,7 @@ class AxialShovelTests(unittest.TestCase):
         import copy
         from bindu_contracts.teleoperation import ToolPoseFrame
         from tools.analysis.plan_shovel_motion import run_input_stream
-        cfg=load_tool_config(package_share('snowbot_bringup')/'config/robots/snowbot/bimanual_snowbot_real.json')
+        cfg=load_tool_config(package_share('snowbot_bringup')/'config/robots/snowbot/model/bimanual_snowbot_real.json')
         cfg['urdf']=self.cfg['urdf']
         cfg.update(reference_kinematics=True,tracking_feedback='reference',input_frame='car_base_link',
                    tool_velocity_feedforward=True,vr_ground_limit={'max_penetration_m':.03})
@@ -1493,7 +1493,7 @@ class AxialShovelTests(unittest.TestCase):
 
     def test_ground_release_preserves_joint_reference_and_bounds_feedforward(self):
         import copy
-        cfg=load_tool_config(package_share('snowbot_bringup')/'config/robots/snowbot/bimanual_snowbot_real.json')
+        cfg=load_tool_config(package_share('snowbot_bringup')/'config/robots/snowbot/model/bimanual_snowbot_real.json')
         cfg['urdf']=self.cfg['urdf']
         cfg.update(reference_kinematics=True,tracking_feedback='reference',
                    tool_velocity_feedforward=True,vr_ground_limit={'max_penetration_m':.03})

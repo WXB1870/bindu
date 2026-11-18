@@ -14,7 +14,7 @@ SHARE = ROOT/'src/integration/bindu_runtime'
 
 class ImpedanceSelectionTests(unittest.TestCase):
     def setUp(self):
-        self.config = json.loads((package_share("snowbot_bringup")/'config/robots/snowbot/bimanual_snowbot_real.json').read_text())
+        self.config = json.loads((package_share("snowbot_bringup")/'config/robots/snowbot/model/bimanual_snowbot_real.json').read_text())
         self.config.pop('tracking_feedback',None)  # Legacy callers without an explicit selection.
         self.config.pop('impedance_reference_limits',None)
 
@@ -53,7 +53,7 @@ class ImpedanceSelectionTests(unittest.TestCase):
                 self.assertEqual(apply_execution_tracking(config,'impedance')['tracking_feedback'],'reference')
 
     def test_real_recipe_selects_measured_waist_with_continuous_arm_reference(self):
-        config=json.loads((package_share("snowbot_bringup")/'config/robots/snowbot/bimanual_snowbot_real.json').read_text())
+        config=json.loads((package_share("snowbot_bringup")/'config/robots/snowbot/model/bimanual_snowbot_real.json').read_text())
         self.assertEqual(apply_execution_tracking(config,
             trajectory_reference=True)['tracking_feedback'],'measured_shared')
 
@@ -106,7 +106,7 @@ class ImpedanceSelectionTests(unittest.TestCase):
 
     def test_real_impedance_only_widens_arm_bounds_and_retains_waist_and_advance(self):
         from bindu_contracts.teleoperation import joint_reference_limits, reference_tracking_budget
-        raw=load_tool_config(package_share('snowbot_bringup')/'config/robots/snowbot/bimanual_snowbot_real.json')
+        raw=load_tool_config(package_share('snowbot_bringup')/'config/robots/snowbot/model/bimanual_snowbot_real.json')
         selected=apply_execution_tracking(raw,'impedance')
         arms=[f'arm_{s}_joint_{j}' for s in ('l','r') for j in range(1,8)]
         self.assertEqual(selected['joint_reference_error_limits'],dict.fromkeys(arms,.25))
@@ -134,7 +134,7 @@ class ImpedanceSelectionTests(unittest.TestCase):
         from bindu_contracts.profile import Profile
         from bindu_kinematics.bimanual import BimanualQP
         from snowbot_hardware.protocol import GROUPS
-        raw=load_tool_config(package_share('snowbot_bringup')/'config/robots/snowbot/bimanual_snowbot_real.json')
+        raw=load_tool_config(package_share('snowbot_bringup')/'config/robots/snowbot/model/bimanual_snowbot_real.json')
         cfg = apply_execution_tracking(raw, 'impedance')
         cfg['urdf'] = str(package_share("snowbot_description")/'urdf/snowbot_control.urdf')
         profile = Profile.load(package_share("snowbot_bringup")/'config/examples/snowbot/snowbot_vendor_position.json')

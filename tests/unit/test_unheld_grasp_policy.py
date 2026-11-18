@@ -221,7 +221,7 @@ class ShaftContactBandTests(unittest.TestCase):
 
     def test_recorded_recenterings_clip_only_the_outside_part(self):
         import json
-        config=package_share('snowbot_bringup')/'config/robots/snowbot/bimanual_snowbot_real.json'
+        config=package_share('snowbot_bringup')/'config/robots/snowbot/model/bimanual_snowbot_real.json'
         tolerance=json.loads(config.read_text())['demo']['shaft_contact_endpoint_tolerance_m']
         for center in (-.3431461408896104, -.3431818229817779, -.34047735756758685,
                        -.3404849855910973, -.3404773575675868, -.3404779169447534):
@@ -374,7 +374,7 @@ class UnheldGraspPolicyTests(unittest.TestCase):
 
     def test_real_recipe_measured_axial_grasp_limits(self):
         from bindu_contracts.teleoperation import load_tool_config
-        config_path=package_share('snowbot_bringup')/'config/robots/snowbot/bimanual_snowbot_real.json'
+        config_path=package_share('snowbot_bringup')/'config/robots/snowbot/model/bimanual_snowbot_real.json'
         config=load_tool_config(config_path)
         self.assertEqual(config['grasp_reference_source'],'measured_axial')
         self.assertEqual(config['grasp_position_tolerance_m'],.08)

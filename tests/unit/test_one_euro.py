@@ -151,7 +151,7 @@ class FilterLifecycleTests(unittest.TestCase):
 class DualArmFilterTests(unittest.TestCase):
     def setUp(self):
         self.seq=0
-        self.cfg=load_tool_config(package_share("snowbot_bringup")/'config/robots/snowbot/bimanual_snowbot_real.json')
+        self.cfg=load_tool_config(package_share("snowbot_bringup")/'config/robots/snowbot/model/bimanual_snowbot_real.json')
         self.cfg['engage_seconds']=.05
         self.cfg['pico_grasp_resume_seconds']=.04
 

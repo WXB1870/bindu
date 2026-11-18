@@ -697,7 +697,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('motion', type=Path)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--config', type=Path, default=package_share("snowbot_bringup")/'config/robots/snowbot/snowbot_shovel_physics.json')
+    parser.add_argument('--config', type=Path, default=package_share("snowbot_bringup")/'config/robots/snowbot/simulation/snowbot_shovel_physics.json')
     parser.add_argument('--case', default='baseline')
     parser.add_argument('--duration', type=float, help='Optional shorter simulated motion interval for diagnostics')
     parser.add_argument('--gui', action='store_true')
@@ -719,7 +719,7 @@ def main():
     parser.add_argument('--impedance-prefix',type=Path,help='Numeric runtime prefix, isolated from Kit libraries')
     parser.add_argument('--impedance-config',type=Path,help='Selected original impedance YAML; hardware file is never modified')
     parser.add_argument('--impedance-reference-config',type=Path,
-        default=package_share('snowbot_bringup')/'config/robots/snowbot/bimanual_snowbot_real.json',
+        default=package_share('snowbot_bringup')/'config/robots/snowbot/model/bimanual_snowbot_real.json',
         help='Reuse the production named impedance reference bounds; no ROS nodes are started')
     parser.add_argument('--impedance-stiffness-scale',type=float,default=1.)
     # Kit portable arguments are supplied by an isolated SDK launcher.

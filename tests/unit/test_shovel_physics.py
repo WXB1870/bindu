@@ -118,7 +118,7 @@ class ShovelPhysicsTests(unittest.TestCase):
 
     def setUp(self):
         config = json.loads((package_share("snowbot_bringup")/'config/examples/snowbot/bimanual_snowbot_shovel.json').read_text())
-        self.cfg = json.loads((package_share("snowbot_bringup")/'config/robots/snowbot/snowbot_shovel_physics.json').read_text())
+        self.cfg = json.loads((package_share("snowbot_bringup")/'config/robots/snowbot/simulation/snowbot_shovel_physics.json').read_text())
         self.recipe = copy.deepcopy(config['demo'])
         self.recipe['left_grip_in_tool_m'] = self.recipe['pivot_in_tool_m']
         self.cfg['shaft_axis_in_tool'] = np.array([0., 0., 1.])
@@ -139,7 +139,7 @@ class ShovelPhysicsTests(unittest.TestCase):
         np.testing.assert_allclose(i2, 2*inertia)
 
     def test_deployed_short_tool_has_only_its_shaft_mass_and_contact_shape(self):
-        cfg=load_tool_config(package_share("snowbot_bringup")/'config/robots/snowbot/bimanual_snowbot_real.json')
+        cfg=load_tool_config(package_share("snowbot_bringup")/'config/robots/snowbot/model/bimanual_snowbot_real.json')
         recipe=cfg['demo'];mount=np.array(cfg['left_to_tool']).reshape(4,4)
         recipe['left_grip_in_tool_m']=(np.linalg.inv(mount) @ np.r_[recipe['grip_offset_m'],1.])[:3].tolist()
         recipe['pan_size_m']=[100.,100.,100.]

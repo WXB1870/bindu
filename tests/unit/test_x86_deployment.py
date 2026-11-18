@@ -53,7 +53,7 @@ class X86DeploymentTests(unittest.TestCase):
     def test_real_profile_guard_runs_before_native_or_ros_checks(self):
         from bindu_contracts.profile import Profile
         from dataclasses import replace
-        profile=Profile.load(package_share("snowbot_bringup")/'config/robots/snowbot/snowbot_real_position.json')
+        profile=Profile.load(package_share("snowbot_bringup")/'config/robots/snowbot/model/snowbot_real_position.json')
         for invalid in (replace(profile,name='snowbot_real_position_first_run'),
                         replace(profile,capabilities=('joint_position','velocity'))):
             with self.subTest(name=invalid.name),self.assertRaisesRegex(ValueError,'SNOWBOT_PROFILE_REQUIRED'):
@@ -393,10 +393,16 @@ class RuntimeCheckTests(unittest.TestCase):
     def native_fixture(self, root):
         from bindu_contracts.profile import Profile
         tool = root/'tool.json'
-        source=package_share('snowbot_bringup')/'config/robots/snowbot/bimanual_snowbot_real.json'
-        tool.write_bytes(source.read_bytes())
-        (root/'runtime_parameters.json').write_bytes(source.with_name('runtime_parameters.json').read_bytes())
-        profile = Profile.load(package_share("snowbot_bringup")/'config/robots/snowbot/snowbot_real_position.json')
+        source=package_share('snowbot_bringup')/'config/robots/snowbot/model/bimanual_snowbot_real.json'
+        config = json.loads(source.read_text())
+        config['timing_defaults'] = 'runtime_parameters.json'
+        if 'shared_targets_from_prepare' in config:
+            config['shared_targets_from_prepare'] = str(
+                (source.parent/config['shared_targets_from_prepare']).resolve())
+        tool.write_text(json.dumps(config))
+        (root/'runtime_parameters.json').write_bytes(
+            (source.parent.parent/'control/runtime_parameters.json').read_bytes())
+        profile = Profile.load(package_share("snowbot_bringup")/'config/robots/snowbot/model/snowbot_real_position.json')
         robot = NS(tool_config=tool, urdf=root/'robot.urdf', profile=profile, profile_path=root/'profile.json')
         package = NS(**{name: object() for name in (
             'ExecutionState', 'VRInput', 'TeleopModeState', 'GripperState', 'SelectTeleopMode',

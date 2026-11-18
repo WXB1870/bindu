@@ -190,7 +190,7 @@ class PrimitiveReplayTests(unittest.TestCase):
     def test_reference_margin_is_preserved_and_checked_separately(self):
         import snowbot_teleop.replay as module
         app = Path(module.__file__).resolve().parents[3]
-        cfg = load_tool_config(app/'src/snowbot_bringup/config/robots/snowbot/bimanual_snowbot_real.json')
+        cfg = load_tool_config(app/'src/snowbot_bringup/config/robots/snowbot/model/bimanual_snowbot_real.json')
         self.assertAlmostEqual(cfg['posture_reference_margin_rad'], .027453292519943294, places=14)
         p = Replay((0., .02), ((.98,)*16, (.98,)*16), NAMES, 'tool', 'kin', 1., reference_margin_rad=.03)
         profile = S(groups=dict(zip(GROUPS, (list(NAMES[:2]), list(NAMES[2:9]), list(NAMES[9:])))),
@@ -291,7 +291,7 @@ class PackagedLibraryTests(unittest.TestCase):
 
     def test_packaged_paths_fit_the_runtime_profile(self):
         from bindu_contracts.profile import Profile
-        profile = Profile.load(self.config/'snowbot_real_position.json')
+        profile = Profile.load(self.config/'model/snowbot_real_position.json')
         for action in self.manifest['actions'] | self.manifest['transfers']:
             with self.subTest(action=action):
                 plan = load_replay(self.library, action)
@@ -302,7 +302,7 @@ class PackagedLibraryTests(unittest.TestCase):
 
     def test_arm_speed_limit_is_uniform_and_matches_the_target_stream(self):
         from bindu_contracts.profile import Profile
-        profile = Profile.load(self.config/'snowbot_real_position.json')
+        profile = Profile.load(self.config/'model/snowbot_real_position.json')
         parameters = (self.app/'tools/deployment/snowbot_vendor/position_session/target_stream.yaml').read_text()
         ceiling = float(next(line.split(':', 1)[1] for line in parameters.splitlines()
                              if line.strip().startswith('trajectory_max_velocity:')))
@@ -455,7 +455,7 @@ class EmptyPrepareTests(unittest.TestCase):
     def setUpClass(cls):
         from bindu_runtime.robot_setup import RobotSetup
         from bindu_contracts.resources import package_share
-        cls.robot=RobotSetup.load(package_share('snowbot_bringup')/'config/robots/snowbot/robot_snowbot_real.json')
+        cls.robot=RobotSetup.load(package_share('snowbot_bringup')/'config/robots/snowbot/model/robot_snowbot_real.json')
         cls.library=cls.robot.tool_config.parent/'primitive-library/manifest.json'
 
     def measured(self):

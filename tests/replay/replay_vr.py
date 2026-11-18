@@ -297,7 +297,7 @@ def main():
     dataset_hash=hashlib.sha256(json.dumps(dict(segments=segments,
         clocks=sorted((source,seq,at) for (source,seq),at in clocks.items()) if args.clock=='client' else []),
         sort_keys=True).encode()).hexdigest()
-    robot=RobotSetup.load(package_share("snowbot_bringup")/'config/robots/snowbot/robot_snowbot_real.json')
+    robot=RobotSetup.load(package_share("snowbot_bringup")/'config/robots/snowbot/model/robot_snowbot_real.json')
     cfg=load_tool_config(args.config or robot.tool_config);cfg['urdf']=str(robot.urdf)
     if args.profile:
         from bindu_contracts.profile import Profile

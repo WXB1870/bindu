@@ -245,7 +245,7 @@ class ReplayMappingTests(unittest.TestCase):
         from dataclasses import replace
         from bindu_teleoperation.bimanual_session import BimanualSession
         from bindu_teleoperation.independent_session import IndependentArmsSession
-        cfg=load_tool_config(package_share("snowbot_bringup")/'config/robots/snowbot/bimanual_snowbot_real.json')
+        cfg=load_tool_config(package_share("snowbot_bringup")/'config/robots/snowbot/model/bimanual_snowbot_real.json')
         for cls in (BimanualSession,IndependentArmsSession):
             with self.subTest(session=cls.__name__):
                 targets=[];headings=[]
