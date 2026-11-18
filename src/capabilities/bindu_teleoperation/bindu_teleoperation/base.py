@@ -21,9 +21,6 @@ def validate_base_config(cfg):
         value = cfg.get(key)
         if type(value) not in (int, float) or not 0 < value <= maximum:
             raise ValueError('BASE_CONFIG:'+key)
-    max_forward = cfg.get('max_forward_m_s', cfg['max_linear_m_s'])
-    if type(max_forward) not in (int, float) or not 0 < max_forward <= bounds['max_linear_m_s']:
-        raise ValueError('BASE_CONFIG:max_forward_m_s')
     linear_sign = cfg.get('linear_axis_sign', -1)
     if type(linear_sign) not in (int, float) or linear_sign not in (-1, 1):
         raise ValueError('BASE_CONFIG:linear_axis_sign')
@@ -42,8 +39,7 @@ def validate_base_config(cfg):
         if not isinstance(value, str) or value and (
                 not value.startswith('/') or value.endswith('/') or '//' in value):
             raise ValueError('BASE_CONFIG:'+key)
-    return dict(cfg, max_forward_m_s=max_forward, linear_axis_sign=linear_sign,
-                driver_watchdog_s=watchdog, require_driver_watchdog=required,
+    return dict(cfg, linear_axis_sign=linear_sign, driver_watchdog_s=watchdog, require_driver_watchdog=required,
                 require_feedback=feedback_required, **nodes)
 
 
@@ -110,9 +106,8 @@ class BaseTeleop:
         # Calibrate forward/reverse per deployment; yaw keeps its WebXR sign.
         def axis(value,sign=-1):
             return 0. if abs(value) < self.cfg['deadzone'] else sign*value
-        linear = axis(left.stick[1], self.cfg['linear_axis_sign'])
-        linear_limit = self.cfg['max_forward_m_s'] if linear > 0 else self.cfg['max_linear_m_s']
-        self.target = (linear*linear_limit, axis(left.stick[0])*self.cfg['max_angular_rad_s'])
+        self.target = (axis(left.stick[1],self.cfg['linear_axis_sign'])*self.cfg['max_linear_m_s'],
+                       axis(left.stick[0])*self.cfg['max_angular_rad_s'])
         self.neutral = (abs(left.stick[1]) < self.cfg['deadzone'] and
                         abs(left.stick[0]) < self.cfg['deadzone'])
 
