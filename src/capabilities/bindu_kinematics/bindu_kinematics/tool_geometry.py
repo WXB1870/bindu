@@ -648,10 +648,13 @@ def make_collision_checker(urdf, recipe, conservative_convex=False, *, tool_pres
             if deadline is not None:
                 if time.perf_counter() >= deadline:
                     raise GeometryBudgetExceeded('GEOMETRY_VALIDATION_BUDGET')
-            pin.computeCollisions(model, data, geometry, geometry_data, q, fast)
+            has_collision = pin.computeCollisions(model, data, geometry, geometry_data, q, fast)
             failure = None
             initial_contacts={}
-            for pair, result in zip(geometry.collisionPairs, geometry_data.collisionResults):
+            # A negative fast query already covers every active body pair.
+            pair_results = (zip(geometry.collisionPairs, geometry_data.collisionResults)
+                            if has_collision or not fast else ())
+            for pair, result in pair_results:
                 if result.isCollision():
                     if recovery is None:
                         failure = f'SELF_COLLISION: {names[pair.first]} / {names[pair.second]}'
