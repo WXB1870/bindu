@@ -14,7 +14,7 @@ def validate_base_config(cfg):
                 (not value.startswith('/') or '//' in value or value.endswith('/'))):
             raise ValueError('BASE_CONFIG:'+key)
     bounds = dict(max_linear_m_s=1., max_angular_rad_s=2., linear_acceleration_m_s2=2.,
-        angular_acceleration_rad_s2=4., deadzone=.5, input_max_age_s=.5,
+        angular_acceleration_rad_s2=4., deadzone=.5, input_max_age_s=1.,
         feedback_max_age_s=.5, max_tick_gap_s=.2, stop_linear_m_s=.05,
         stop_angular_rad_s=.1, stop_window_s=1.)
     for key, maximum in bounds.items():
@@ -97,9 +97,11 @@ class BaseTeleop:
             self.inhibit('BASE_SOURCE_CHANGED', now)
         oldest = min(left.stamp, right.stamp)
         if (left.seq <= self.seq or oldest <= self.input_stamp or
-                not all(0 <= now-f.stamp <= self.cfg['input_max_age_s'] for f in pair)):
+                not all(0 <= now-f.stamp < self.cfg['input_max_age_s'] for f in pair)):
             self.inhibit('BASE_INPUT_STALE', now)
             return
+        if self.armed and not self.input_fresh(now, clock):
+            self.inhibit('BASE_INPUT_TIMEOUT', now)
         self.seq, self.input_stamp, self.received = left.seq, oldest, clock
         # Calibrate forward/reverse per deployment; yaw keeps its WebXR sign.
         def axis(value,sign=-1):
@@ -108,6 +110,10 @@ class BaseTeleop:
                        axis(left.stick[0])*self.cfg['max_angular_rad_s'])
         self.neutral = (abs(left.stick[1]) < self.cfg['deadzone'] and
                         abs(left.stick[0]) < self.cfg['deadzone'])
+
+    def input_fresh(self, now, clock):
+        timeout = self.cfg['input_max_age_s']
+        return 0 <= now-self.input_stamp < timeout and 0 <= clock-self.received < timeout
 
     def observe(self, stamp, velocity, now, clock):
         if (len(velocity) != 2 or not math.isfinite(stamp) or
@@ -149,8 +155,7 @@ class BaseTeleop:
             return self.inhibit('BASE_TICK_GAP', now)
         if self.cfg['require_feedback'] and not self.healthy(now, clock):
             return self.inhibit('BASE_FEEDBACK_UNAVAILABLE', now)
-        if not (0 <= now-self.input_stamp <= self.cfg['input_max_age_s'] and
-                0 <= clock-self.received <= self.cfg['input_max_age_s']):
+        if not self.input_fresh(now, clock):
             return self.inhibit('BASE_INPUT_TIMEOUT', now)
         if not self.armed:
             if not self.neutral or (self.cfg['require_feedback'] and not self.stopped(now, clock)):

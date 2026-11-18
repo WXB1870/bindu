@@ -195,6 +195,8 @@ PICO外层与工具内层共用 `bindu_runtime.stop_evidence.stop_feedback_match
 
 底盘反馈默认 `require_feedback=true`。操作者明确暂不接反馈时，仅在专属配方设置 `require_feedback=false`：不订阅或依赖 `/odom`，不把底盘反馈加入 PICO 总停止条件；新鲜输入回中后即可接管，仍检查独占输出、接收端、许可、输入过期和变化率。上肢的真实反馈与停止屏障保持原逻辑。此时状态的 `measured`／`stop_confirmed` 为 `null`，表示未测量／未确认，实体停稳需独立实测反馈；恢复默认配置后重新启用反馈绑定和持续停稳窗口。
 
+`input_max_age_s` 可在现场配方设置，最大为 1 秒。到期时立即请求零速并撤销底盘许可，恢复前须收到新鲜回中输入。
+
 ### Snowbot头部摇杆
 
 Snowbot统一位置配方的`head_control=true`接入[头部控制](../../../../../snowbot/src/snowbot_teleop/snowbot_teleop/head.py)。右Y取反控制`head_joint_1`俯仰，右X取反控制`head_joint_2`左右转动；偏转量决定转动速度，回中后保留位置目标，不自动回正。首次接管从新鲜实测位置捕获，沿用profile限位／测量容差／速度、工具反馈时效及跟随误差；不占用双臂／腰部16轴会话，也不改变头显方向标定和原按键用途。

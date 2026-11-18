@@ -519,6 +519,54 @@ class AdapterTests(unittest.TestCase):
             bridge.tick(control, False)
             self.assertEqual(bridge.publisher.publish.call_count, 4)
 
+    def test_one_second_heartbeat_expires_and_requires_neutral_rearm(self):
+        node = self.node()
+        cfg = dict(json.loads(CONFIG.read_text()), require_driver_watchdog=False,
+                   require_feedback=False, input_max_age_s=1.)
+        with patch.object(self.adapter.json, 'loads', return_value=cfg):
+            bridge = self.adapter.TeleopBase(node, CONFIG, True)
+        node.create_subscription.assert_not_called()
+        node.get_publishers_info_by_topic = lambda _: [S(
+            node_name='pico_control', node_namespace='/bindu_snowbot')]
+        node.get_subscriptions_info_by_topic = lambda _: [S(topic_type='geometry_msgs/msg/Twist')]
+        control = S(pending=None, phase='standby', source='headset', seq=0)
+        clock = 10.
+        node.now = lambda: clock
+
+        def ingest(stick):
+            control.seq += 1
+            pair = tuple(VRFrame(control.source, control.seq, clock, side, (),
+                mapping='pico_snowbot_v1', stick=axes)
+                for side, axes in (('left', stick), ('right', ZERO)))
+            bridge.ingest(pair, clock)
+
+        def advance(ticks, stick=None):
+            nonlocal clock
+            for tick in range(ticks):
+                clock += 1/64
+                if tick == ticks-1 and stick is not None:
+                    ingest(stick)
+                bridge.tick(control, True)
+            return bridge.last_published
+
+        with patch.object(self.adapter.time, 'monotonic', side_effect=lambda: clock):
+            bridge.tick(control, True)
+            forward = (0., 1.)
+            advance(1, ZERO)
+            advance(1, forward)
+            advance(30, forward)  # New sequence extends the live command.
+            self.assertGreater(advance(63)[0], 0.)
+            self.assertEqual(advance(1), ZERO)
+            self.assertFalse(bridge.core.armed)
+            self.assertEqual(advance(1, forward), ZERO)
+            advance(1, ZERO)
+            advance(1, forward)
+            self.assertGreater(bridge.core.command[0], 0.)
+            self.assertGreater(advance(63)[0], 0.)
+            # A held stick arriving at expiry before the timer cannot renew permission.
+            self.assertEqual(advance(1, forward), ZERO)
+            self.assertFalse(bridge.core.armed)
+
     def test_graph_delay_rechecks_freshness_before_nonzero_output(self):
         node, bridge, _, _ = self.writable()
         control = S(pending=None, phase='following', source='headset', seq=1)

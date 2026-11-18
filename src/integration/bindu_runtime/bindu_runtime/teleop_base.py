@@ -132,8 +132,7 @@ class TeleopBase:
 
     def snapshot(self):
         now, clock = self.node.now(), time.monotonic()
-        fresh = (0 <= now-self.core.input_stamp <= self.cfg['input_max_age_s'] and
-                 0 <= clock-self.core.received <= self.cfg['input_max_age_s'])
+        fresh = self.core.input_fresh(now, clock)
         return dict(writable=self.writable, reason=self.core.reason, armed=self.core.armed,
             cmd_vel_topic=self.cfg['cmd_vel_topic'], frame=self.cfg['feedback_frame'],
             receiver_node=self.cfg['receiver_node'], feedback_node=self.cfg['feedback_node'],
