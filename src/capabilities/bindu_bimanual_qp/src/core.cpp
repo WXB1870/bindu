@@ -186,7 +186,7 @@ void RigidToolKinematics::captureAxial(const pinocchio::SE3 &left_to_tool,
 
 void RigidToolKinematics::captureDualAxial(const pinocchio::SE3 &left_to_tool,
     const pinocchio::SE3 &left_to_grip, const pinocchio::SE3 &tool_to_left_grip,
-    const pinocchio::SE3 &right_to_grip, const pinocchio::SE3 &tool_to_right_grip) {
+    const pinocchio::SE3 &right_to_grip, const pinocchio::SE3 &tool_to_right_grip, bool measured) {
   reset();
   for (const auto &p : {left_to_tool,left_to_grip,tool_to_left_grip,right_to_grip,tool_to_right_grip})
     if (!p.translation().allFinite() || !p.rotation().allFinite() ||
@@ -195,18 +195,22 @@ void RigidToolKinematics::captureDualAxial(const pinocchio::SE3 &left_to_tool,
   const Eigen::Vector3d a=tool_to_right_grip.rotation().col(2);
   const Eigen::Vector3d b=tool_to_left_grip.rotation().col(2);
   const Eigen::Vector3d delta=tool_to_right_grip.translation()-tool_to_left_grip.translation();
-  const double length=-delta.dot(a), lateral=delta.dot(b);
-  if (std::abs(a.dot(b))>1e-6) throw std::invalid_argument("dual support axes must be perpendicular");
-  if (length<.01) throw std::invalid_argument("invalid dual support spacing");
-  if ((delta+length*a-lateral*b).norm()>1e-6)
-    throw std::invalid_argument("dual support grip line outside axis plane");
+  grip_axis_cosine_=a.dot(b);
+  if (std::abs(grip_axis_cosine_)>.95) throw std::invalid_argument("dual support axes degenerate");
+  if (-delta.dot(a)<.01) throw std::invalid_argument("invalid dual support spacing");
+  const Eigen::Vector3d normal=a.cross(b).normalized();
+  if (!measured && (std::abs(grip_axis_cosine_)>1e-6 || std::abs(delta.dot(normal))>1e-6))
+    throw std::invalid_argument("configured dual support must be perpendicular and coplanar");
+  // Offset coefficients in the two physical axes and their common normal.
+  grip_offset_.y()=(delta.dot(b)-grip_axis_cosine_*delta.dot(a))/(1.-grip_axis_cosine_*grip_axis_cosine_);
+  grip_offset_.x()=delta.dot(a)-grip_axis_cosine_*grip_offset_.y();
+  grip_offset_.z()=delta.dot(normal);
   if (pinocchio::log6(left_to_grip.actInv(left_to_tool*tool_to_left_grip)).toVector().norm()>1e-6)
     throw std::invalid_argument("dual support left mount mismatch");
   capture(left_to_tool);
   left_to_grip_=left_to_grip; tool_to_left_grip_=tool_to_left_grip;
   right_to_grip_=right_to_grip; tool_to_grip_=tool_to_right_grip;
-  grip_basis_.col(0)=a; grip_basis_.col(1)=b; grip_basis_.col(2)=a.cross(b);
-  grip_length_=length; grip_lateral_=lateral;
+  grip_basis_.col(0)=a; grip_basis_.col(1)=normal.cross(a); grip_basis_.col(2)=normal;
   dual_axial_=true;
 }
 
@@ -263,8 +267,10 @@ Eigen::VectorXd RigidToolKinematics::relativeError() const {
     const Eigen::Vector3d axis=relative.rotation().col(2);
     if (std::abs(axis.z())>.95) throw std::runtime_error("dual support axes degenerate");
     Eigen::VectorXd error(4);
-    error.head<3>()=relative.translation()+grip_length_*axis-grip_lateral_*Eigen::Vector3d::UnitZ();
-    error[3]=axis.z();
+    const Eigen::Vector3d b=Eigen::Vector3d::UnitZ();
+    error.head<3>()=relative.translation()-grip_offset_.x()*axis-grip_offset_.y()*b
+        -grip_offset_.z()*axis.cross(b).normalized();
+    error[3]=axis.z()-grip_axis_cosine_;
     return error;
   }
   if (!axial_) return pinocchio::log6(relative_ref_.actInv(relativePose())).toVector();
@@ -287,9 +293,11 @@ Eigen::MatrixXd RigidToolKinematics::relativeErrorJacobian() const {
     const Eigen::MatrixXd jl=left_to_grip_.inverse().toActionMatrix()*robot_.leftJacobian();
     const Eigen::MatrixXd jr=right_to_grip_.inverse().toActionMatrix()*robot_.rightJacobian();
     const Eigen::MatrixXd da=-pinocchio::skew(axis)*(relative.rotation()*jr.bottomRows<3>()-jl.bottomRows<3>());
+    const Eigen::Vector3d b=Eigen::Vector3d::UnitZ(), u=axis.cross(b), n=u.normalized();
+    const Eigen::MatrixXd dn=-(Eigen::Matrix3d::Identity()-n*n.transpose())*pinocchio::skew(b)*da/u.norm();
     Eigen::MatrixXd jac(4,robot_.variables());
     jac.topRows<3>()=relative.rotation()*jr.topRows<3>()-jl.topRows<3>()+
-        pinocchio::skew(relative.translation())*jl.bottomRows<3>()+grip_length_*da;
+        pinocchio::skew(relative.translation())*jl.bottomRows<3>()-grip_offset_.x()*da-grip_offset_.z()*dn;
     jac.row(3)=da.row(2);
     return jac;
   }

@@ -22,10 +22,10 @@ from bindu_kinematics.bimanual_worker import BimanualWorker
 
 
 class DualAxialGripTests(unittest.TestCase):
-    def test_requires_configured_simulation_before_loading_native_code(self):
+    def test_real_dual_requires_measured_axial_grasp(self):
         for cfg in ({'left_axial_grasp':{}},
-                    {'left_axial_grasp':{},'simulation_only':True,'grasp_reference_source':'measured_axial'}):
-            with self.assertRaisesRegex(ValueError,'DUAL_AXIAL_REQUIRES_CONFIGURED_SIMULATION'):
+                    {'left_axial_grasp':{},'grasp_reference_source':'measured_rigid'}):
+            with self.assertRaisesRegex(ValueError,'DUAL_AXIAL_REQUIRES_MEASURED_OR_CONFIGURED_SIMULATION'):
                 BimanualQP(cfg,None)
 
     def test_both_rolls_are_free_but_slip_tilt_and_parallel_axes_are_rejected(self):

@@ -783,15 +783,17 @@ TEST_F(CoreTest, DualAxialToolAndClosureJacobiansMatchFiniteDifferences) {
   const auto mount=kin_->leftToTool();
   const auto home=kin_->toolPose();
   const Eigen::Vector3d pl=robot_->leftPose().translation(), pr=robot_->rightPose().translation();
-  const Eigen::Vector3d a=(pl-pr).normalized();
-  const Eigen::Vector3d b=a.cross(Eigen::Vector3d::UnitX()).normalized();
+  // Exercise the skew and off-plane components of a measured grasp.
+  const Eigen::Vector3d a=((pl-pr).normalized()+Eigen::Vector3d(.03,.01,-.02)).normalized();
+  const Eigen::Vector3d b=(a.cross(Eigen::Vector3d::UnitX()).normalized()+.12*a).normalized();
   Eigen::Matrix3d right_rotation, left_rotation;
-  right_rotation.col(0)=b; right_rotation.col(1)=a.cross(b); right_rotation.col(2)=a;
-  left_rotation.col(0)=a; left_rotation.col(1)=b.cross(a); left_rotation.col(2)=b;
+  right_rotation.col(0)=(b-a.dot(b)*a).normalized(); right_rotation.col(1)=a.cross(right_rotation.col(0)); right_rotation.col(2)=a;
+  left_rotation.col(0)=(a-a.dot(b)*b).normalized(); left_rotation.col(1)=b.cross(left_rotation.col(0)); left_rotation.col(2)=b;
   const pinocchio::SE3 left_world(left_rotation,pl), right_world(right_rotation,pr);
   const auto lg=robot_->leftPose().actInv(left_world), rg=robot_->rightPose().actInv(right_world);
   const auto tl=home.actInv(left_world), tr=home.actInv(right_world);
-  ASSERT_NO_THROW(kin_->captureDualAxial(mount,lg,tl,rg,tr));
+  EXPECT_THROW(kin_->captureDualAxial(mount,lg,tl,rg,tr),std::invalid_argument);
+  ASSERT_NO_THROW(kin_->captureDualAxial(mount,lg,tl,rg,tr,true));
   ASSERT_EQ(kin_->constraintRows(),4);
   EXPECT_LT(kin_->relativeError().norm(),1e-12);
   EXPECT_TRUE(kin_->toolPose().isApprox(home,1e-10));
@@ -814,7 +816,7 @@ TEST_F(CoreTest, DualAxialToolAndClosureJacobiansMatchFiniteDifferences) {
   auto rolled_lg=lg,rolled_tl=tl,rolled_rg=rg,rolled_tr=tr;
   const auto roll=pinocchio::exp3(Eigen::Vector3d(0,0,1.7));
   for (auto p : {&rolled_lg,&rolled_tl,&rolled_rg,&rolled_tr})p->rotation()=p->rotation()*roll;
-  ASSERT_NO_THROW(kin_->captureDualAxial(mount,rolled_lg,rolled_tl,rolled_rg,rolled_tr));
+  ASSERT_NO_THROW(kin_->captureDualAxial(mount,rolled_lg,rolled_tl,rolled_rg,rolled_tr,true));
   EXPECT_TRUE(kin_->toolPose().isApprox(pose,1e-10));
   EXPECT_NEAR(kin_->relativeError().norm(),error.norm(),1e-10);
   auto parallel=tr;parallel.rotation()=tl.rotation();

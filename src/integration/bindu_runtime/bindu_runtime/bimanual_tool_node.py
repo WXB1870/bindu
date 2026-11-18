@@ -1017,6 +1017,9 @@ class BimanualToolNode(RuntimeNode):
                             self.event('BIMANUAL_CAPTURED',json.dumps({'tool_pose':value.tolist(),
                                 'measured_grasp_policy':self.cfg.get('measured_grasp_policy','enforce'),
                                 'feedback':work_feedback,
+                                'dual_grasp_reference':(self.worker.grasp_checkpoint[1].tolist()
+                                    if self.cfg.get('left_axial_grasp') and session.grasp_mode=='right_axial'
+                                    and self.worker.grasp_checkpoint and self.worker.grasp_checkpoint[1] is not None else None),
                                 'capture_reference':dict(zip(self.names,work_positions)),
                                 'capture_basis':'confirmed_hold' if work_reference is not None else 'measured',
                                 'input_stamp':session.stamp,'input_seq':session.seq,'input_source_id':session.source,

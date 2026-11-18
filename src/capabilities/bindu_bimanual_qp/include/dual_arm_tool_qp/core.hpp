@@ -106,13 +106,12 @@ public:
   void captureAxial(const pinocchio::SE3 &left_to_tool,
                     const pinocchio::SE3 &right_to_grip,
                     const pinocchio::SE3 &tool_to_grip);
-  // Two revolute supports, with perpendicular grip-frame +Z axes. The grip
-  // line lies in their plane; tool pose uses both axes, never left roll alone.
+  // Two revolute supports. Measured mounts may be skew and off-plane.
   void captureDualAxial(const pinocchio::SE3 &left_to_tool,
                         const pinocchio::SE3 &left_to_grip,
                         const pinocchio::SE3 &tool_to_left_grip,
                         const pinocchio::SE3 &right_to_grip,
-                        const pinocchio::SE3 &tool_to_right_grip);
+                        const pinocchio::SE3 &tool_to_right_grip, bool measured=false);
   int constraintRows() const { return dual_axial_ ? 4 : axial_ ? 5 : 6; }
   void reset() { captured_ = false; axial_ = dual_axial_ = false; }
   bool captured() const { return captured_; }
@@ -132,7 +131,8 @@ private:
   pinocchio::SE3 left_to_grip_{pinocchio::SE3::Identity()};
   pinocchio::SE3 tool_to_left_grip_{pinocchio::SE3::Identity()};
   Eigen::Matrix3d grip_basis_{Eigen::Matrix3d::Identity()};
-  double grip_length_{0.}, grip_lateral_{0.};
+  Eigen::Vector3d grip_offset_{Eigen::Vector3d::Zero()};
+  double grip_axis_cosine_{0.};
   pinocchio::SE3 right_to_grip_{pinocchio::SE3::Identity()};
   pinocchio::SE3 tool_to_grip_{pinocchio::SE3::Identity()};
   pinocchio::SE3 left_to_tool_{pinocchio::SE3::Identity()};

@@ -11,6 +11,15 @@ from bindu_contracts.teleoperation import reference_tracking_budget, joint_refer
 ABI_VERSION = 1
 
 
+def dual_grip_basis(shaft, handle):
+    """Tool orientation from shaft and crossbar directions, ignoring both palm rolls."""
+    if abs(float(shaft @ handle))>.95:
+        raise ValueError('BIMANUAL_DUAL_AXIAL_AXES_DEGENERATE')
+    normal=np.cross(shaft,handle)
+    normal/=np.linalg.norm(normal)
+    return np.column_stack((shaft,np.cross(normal,shaft),normal))
+
+
 class DeferredSolve(ValueError):
     """No candidate committed; retain capture under the original reference TTL."""
 
@@ -73,9 +82,10 @@ class BimanualQP:
             raise ValueError('BIMANUAL_GEOMETRY_BACKTRACKING_CONFIG')
         self.grasp_reference = None
         self.left_axial = config.get('left_axial_grasp')
-        if self.left_axial is not None and (config.get('simulation_only') is not True or
-                config.get('grasp_reference_source','configured')!='configured'):
-            raise ValueError('BIMANUAL_DUAL_AXIAL_REQUIRES_CONFIGURED_SIMULATION')
+        source=config.get('grasp_reference_source','configured')
+        if self.left_axial is not None and not (source=='measured_axial' or
+                source=='configured' and config.get('simulation_only') is True):
+            raise ValueError('BIMANUAL_DUAL_AXIAL_REQUIRES_MEASURED_OR_CONFIGURED_SIMULATION')
         self.handle = None
         tool_grasp_mode(config)
         locked = config.get('coupled_locked_joints', [])
@@ -288,15 +298,20 @@ class BimanualQP:
             if self.left_axial is not None:
                 if self.axial is None:
                     raise ValueError('BIMANUAL_DUAL_AXIAL_REQUIRES_RIGHT_AXIAL')
-                try:fn=lib.bq_capture_dual_axial
+                try:
+                    self.capture_dual=(lib.bq_capture_measured_dual_axial if source=='measured_axial'
+                                       else lib.bq_capture_dual_axial)
                 except AttributeError as exc:
                     raise ValueError('BIMANUAL_DUAL_AXIAL_ABI_MISSING: rebuild bindu_bimanual_qp') from exc
-                fn.argtypes,fn.restype=[p,array,i,array,array,array,array,array,c.POINTER(NativeConfig)],i
-                axis=np.asarray(self.left_axial['axis_in_tool'],dtype=float)
+                self.capture_dual.argtypes,self.capture_dual.restype=[p,array,i,array,array,array,array,array,c.POINTER(NativeConfig)],i
+                if source=='measured_axial':
+                    axis=self.tool[:3,:3].T @ np.asarray(self.left_axial['axis_in_left_flange'],dtype=float)
+                else:
+                    axis=np.asarray(self.left_axial['axis_in_tool'],dtype=float)
                 point=np.asarray(self.left_axial['grip_in_left_flange_m'],dtype=float)
                 if (axis.shape!=(3,) or point.shape!=(3,) or not np.isfinite(np.r_[axis,point]).all() or
                         not np.isclose(np.linalg.norm(axis),1.,atol=1e-8) or
-                        abs(axis @ self.tool_grip[:3,2])>1e-6):
+                        (source=='configured' and abs(axis @ self.tool_grip[:3,2])>1e-6)):
                     raise ValueError('BIMANUAL_DUAL_AXIAL_GEOMETRY')
                 helper=np.eye(3)[np.argmin(abs(axis))]
                 transverse=np.cross(helper,axis);transverse/=np.linalg.norm(transverse)
@@ -438,11 +453,16 @@ class BimanualQP:
         low, high = self.cfg['flange_distance_range']
         if self.axial is None and not low <= distance <= high:
             raise ValueError('BIMANUAL_GRASP_GEOMETRY')
+        if measured_axial:
+            grasp=self.rigid_grasp_reference if retained else measured
+            self.tool_grip=np.linalg.inv(self.tool) @ grasp @ self.right_grip
         if retained:
             error = np.linalg.inv(self.rigid_grasp_reference) @ measured
             angle = math.acos(float(np.clip((np.trace(error[:3,:3])-1.)/2., -1., 1.)))
             distance_error=np.linalg.norm(error[:3,3])
-            if measured_axial:
+            if self.left_axial is not None:
+                distance_error,angle=self._dual_grip_error(measured)
+            elif measured_axial:
                 distance_error,angle=self._axial_grip_error(measured,self.rigid_grasp_reference)
             if (distance_error > self.grasp_position_tolerance or
                     angle > self.grasp_rotation_tolerance):
@@ -465,13 +485,8 @@ class BimanualQP:
                     angle > self.grasp_rotation_tolerance):
                 raise ValueError('BIMANUAL_GRASP_POSE')
         if grasp_mode == 'right_axial':
-            if measured_axial:
-                # Keep the first measured grip point and axis in the left-held
-                # tool frame; reclutch may change only the unconstrained roll.
-                grasp=self.rigid_grasp_reference if retained else measured
-                self.tool_grip=np.linalg.inv(self.tool) @ grasp @ self.right_grip
             if self.left_axial is not None:
-                ok=self.lib.bq_capture_dual_axial(self.handle,self._ptr(q),self.nq,self._ptr(self.tool),
+                ok=self.capture_dual(self.handle,self._ptr(q),self.nq,self._ptr(self.tool),
                     self._ptr(self.left_grip),self._ptr(self.left_tool_grip),
                     self._ptr(self.right_grip),self._ptr(self.tool_grip),c.byref(self.native_config))
             else:
@@ -609,14 +624,12 @@ class BimanualQP:
     def _dual_grip_error(self, relative):
         actual=relative @ self.right_grip
         a=actual[:3,2];b=self.left_grip[:3,2]
-        cosine=float(a @ b)
-        if abs(cosine)>.95:raise ValueError('BIMANUAL_DUAL_AXIAL_AXES_DEGENERATE')
-        c=np.cross(a,b);c/=np.linalg.norm(c)
-        basis=np.column_stack((a,np.cross(c,a),c))
         at=self.tool_grip[:3,2];bt=self.left_tool_grip[:3,2]
-        rotation=basis @ np.column_stack((at,bt,np.cross(at,bt))).T
+        basis=dual_grip_basis(a,b);home=dual_grip_basis(at,bt)
+        rotation=basis @ home.T
         predicted=self.left_grip[:3,3]+rotation @ (self.tool_grip[:3,3]-self.left_tool_grip[:3,3])
-        return float(np.linalg.norm(actual[:3,3]-predicted)),math.asin(abs(cosine))
+        angle=abs(math.asin(float(a @ b))-math.asin(float(at @ bt)))
+        return float(np.linalg.norm(actual[:3,3]-predicted)),angle
 
     def checked_geometry_step(self, feedback, reference, candidate, *, deadline=None, independent=False):
         """Bound only a rejected candidate; never skip measured/path validation."""
@@ -663,18 +676,51 @@ class BimanualQP:
             raise ValueError('BIMANUAL_REFERENCE_TRACKING_ERROR')
         self.independent_abi()
         base = self._q(feedback)
-        def fk(values):
+        dual=getattr(self,"left_axial",None) is not None
+        if dual:
+            # Recovery can be requested before the first coupled capture. CAD
+            # locates the shaft in the recovery mesh's reference flange frame.
+            if self.rigid_grasp_reference is None:
+                shaft=np.asarray(lift.config['shaft_axis_in_left_flange'])
+            else:
+                shaft=self.rigid_grasp_reference[:3,:3] @ self.right_grip[:3,2]
+            basis=dual_grip_basis(shaft,self.left_grip[:3,2])
+        def flanges(values):
             q = base.copy();q[[self.model_names.index(n) for n in self.names]] = values
             poses = np.empty((2,4,4),dtype=np.float64)
             if not self.lib.bq_flange_poses(self.handle,self._ptr(q),self.nq,
                     self._ptr(poses[0]),self._ptr(poses[1])):
                 raise ValueError('GROUND_RECOVERY_FK:'+self._error())
             return poses
-        actual, nominal = fk(measured), fk(reference)
+        def recovery_frames(poses):
+            if dual:
+                poses=poses.copy()
+                left,right=poses
+                current=dual_grip_basis(right[:3,:3] @ self.right_grip[:3,2],
+                                        left[:3,:3] @ self.left_grip[:3,2])
+                rotation=current @ basis.T
+                grip=self.left_grip[:3,3]
+                # GroundLift's first frame carries the shovel geometry. Pivot
+                # it about the measured grip without tying it to left palm roll.
+                left[:3,3]+=(left[:3,:3]-rotation) @ grip
+                left[:3,:3]=rotation
+            return poses
+        def fk(values):
+            return recovery_frames(flanges(values))
+        raw_actual,raw_nominal=flanges(measured),flanges(reference)
+        actual,nominal=recovery_frames(raw_actual),recovery_frames(raw_nominal)
         distance, angle = lift.relative_error(actual, nominal)
         if self.cfg.get('grasp_reference_source')=='measured_axial':
             distance,angle=self._axial_grip_error(np.linalg.inv(actual[0]) @ actual[1],
                                                 np.linalg.inv(nominal[0]) @ nominal[1])
+        if dual:
+            # The reconstructed frame tracks the right shaft, so use the raw
+            # flange pair to detect a change in the angle between the grasps.
+            def axis_angle(poses):
+                left,right=poses
+                cosine=(left[:3,:3] @ self.left_grip[:3,2]) @ (right[:3,:3] @ self.right_grip[:3,2])
+                return math.acos(float(np.clip(cosine,-1.,1.)))
+            angle=abs(axis_angle(raw_actual)-axis_angle(raw_nominal))
         return lift, fk, dict(height_m=lift.height(actual[0]),
             relative_position_error_m=float(distance),relative_rotation_error_rad=float(angle))
 
