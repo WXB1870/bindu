@@ -64,6 +64,7 @@ struct Handle {
   std::unique_ptr<RigidToolKinematics> kin;
   std::unique_ptr<QpController> qp;
   int shared_count{0};
+  int posture_stage{0};
   double measured_limit_tolerance{0.};
   std::string error;
 };
@@ -260,6 +261,16 @@ int bq_limit_avoidance(void *ptr, double margin, double weight) {
     } catch (...) { h.qp.reset(); h.kin->reset(); throw; }
   });
 }
+int bq_enable_hierarchical_posture(void *ptr) {
+  return checked(ptr, [](Handle &h) {
+    if (!h.qp) throw std::invalid_argument("solver not captured");
+    h.qp->enableHierarchicalPosture();
+  });
+}
+int bq_posture_stage(void *ptr) {
+  const auto *h = static_cast<const Handle *>(ptr);
+  return h ? h->posture_stage : 0;
+}
 int bq_posture_policy(void *ptr, const double *reference, const double *lower,
                       const double *upper, int n) {
   return checked(ptr, [&](Handle &h) {
@@ -296,6 +307,7 @@ int bq_solve_tracking(void *ptr, const double *q, int nq, const double *referenc
                         const double *target, const double *world_velocity, const double *measured_tool, double dt,
                         double *out, double *metrics) {
   return checked(ptr, [&](Handle &h) {
+    h.posture_stage = 0;
     if (!h.qp || !reference || !out || !metrics || n != h.robot->variables())
       throw std::invalid_argument("solver not captured or invalid output/reference layout");
     update(h,q,nq);
@@ -316,6 +328,7 @@ int bq_solve_tracking(void *ptr, const double *q, int nq, const double *referenc
     metrics[0] = solved.solve_time_us;
     metrics[1] = solved.relative_error;
     metrics[2] = solved.relative_gain_scale;
+    h.posture_stage = solved.posture_stage;
   });
 }
 int bq_solve_feedback(void *ptr, const double *q, int nq, const double *measured_q,
@@ -324,6 +337,7 @@ int bq_solve_feedback(void *ptr, const double *q, int nq, const double *measured
                       const double *world_velocity, const double *measured_tool,
                       double max_lead, double dt, double *out, double *metrics) {
   return checked(ptr,[&](Handle &h) {
+    h.posture_stage = 0;
     if (!h.qp || !reference || !measured_q || !out || !metrics || n!=h.robot->variables() ||
         (shared_task_feedback!=0 && shared_task_feedback!=1))
       throw std::invalid_argument("invalid measured-task layout or uncaptured solver");
@@ -346,6 +360,7 @@ int bq_solve_feedback(void *ptr, const double *q, int nq, const double *measured
     std::copy(positions.data(),positions.data()+n,out);
     metrics[0]=solved.solve_time_us; metrics[1]=solved.relative_error;
     metrics[2]=solved.relative_gain_scale;
+    h.posture_stage = solved.posture_stage;
   });
 }
 int bq_tool_pose(void *ptr, const double *q, int n, double *out) {

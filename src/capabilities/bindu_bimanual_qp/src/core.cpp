@@ -407,7 +407,7 @@ void QpController::setPostureReferenceMargin(double margin) {
 
 void QpController::reset() {
   const int n = robot_.variables();
-  const bool avoidance = avoidance_weight_ > 0.;
+  const bool avoidance = avoidance_weight_ > 0. && (!hierarchical_posture_ || independent_);
   qp_ = std::make_unique<proxsuite::proxqp::dense::QP<double>>(
       avoidance ? 2*n : n, independent_ ? 0 : kin_.constraintRows(), avoidance ? 2*n : 0, true);
   qp_->settings.verbose = false;
@@ -537,16 +537,19 @@ SolveResult QpController::solve(const pinocchio::SE3 &desired_tool, double dt,
     }
   }
   Eigen::VectorXd b = -config_.relative_gain * e_rel;
+  const bool hierarchy = hierarchical_posture_ && !independent_;
+  const bool avoidance = avoidance_weight_ > 0. && !hierarchy;
   const Eigen::VectorXd nominal_velocity = config_.posture_gain * (nominal_ - q);
   Eigen::MatrixXd h = jt.transpose() * jt +
-      (config_.posture_weight + config_.regularization) * Eigen::MatrixXd::Identity(n, n);
+      (config_.regularization + (hierarchy ? 0. : config_.posture_weight)) *
+      Eigen::MatrixXd::Identity(n, n);
   Eigen::VectorXd g = -jt.transpose() * task_twist -
-      config_.posture_weight * nominal_velocity;
+      (hierarchy ? 0. : config_.posture_weight) * nominal_velocity;
   // Penalize motion of the model-selected shared group, without a fixed pose
   // target or a speed reduction. Tool/grasp tasks may still use these joints.
   for (int i = 0; i < shared_count_; ++i)
-    h(i, i) += config_.shared_motion_weight;
-  if (have_shared_targets_) {
+    h(i, i) += hierarchy ? 0. : config_.shared_motion_weight;
+  if (have_shared_targets_ && !hierarchy) {
     for (int i = 0; i < shared_count_; ++i) {
       const double desired_velocity = std::clamp(
           config_.shared_target_gain * (shared_targets_[i] - q[i]),
@@ -637,7 +640,7 @@ SolveResult QpController::solve(const pinocchio::SE3 &desired_tool, double dt,
   // is also near a boundary. Weight zero retains the original QP exactly.
   Eigen::MatrixXd inequalities;
   Eigen::VectorXd inequality_lower, inequality_upper;
-  if (avoidance_weight_ > 0.) {
+  if (avoidance) {
     h.conservativeResize(2*n,2*n);
     h.topRightCorner(n,n).setZero(); h.bottomLeftCorner(n,n).setZero();
     h.bottomRightCorner(n,n) = avoidance_weight_*Eigen::MatrixXd::Identity(n,n);
@@ -666,13 +669,13 @@ SolveResult QpController::solve(const pinocchio::SE3 &desired_tool, double dt,
           ? proxsuite::proxqp::InitialGuessStatus::NO_INITIAL_GUESS
           : proxsuite::proxqp::InitialGuessStatus::WARM_START_WITH_PREVIOUS_RESULT;
       if (!initialized_) {
-        if (avoidance_weight_ > 0.)
+        if (avoidance)
           qp_->init(h,g,a,b,inequalities,inequality_lower,inequality_upper,lower,upper);
         else
           qp_->init(h,g,a,b,proxsuite::nullopt,proxsuite::nullopt,proxsuite::nullopt,lower,upper);
         initialized_ = true;
       } else {
-        if (avoidance_weight_ > 0.)
+        if (avoidance)
           qp_->update(h,g,a,b,inequalities,inequality_lower,inequality_upper,lower,upper,true);
         else
           qp_->update(h,g,a,b,proxsuite::nullopt,proxsuite::nullopt,proxsuite::nullopt,lower,upper,true);
@@ -698,7 +701,7 @@ SolveResult QpController::solve(const pinocchio::SE3 &desired_tool, double dt,
     // equality. Never independently clip the final position after validation.
     const Eigen::VectorXd candidate = qp_->results.x.cwiseMax(lower).cwiseMin(upper);
     if ((a.rows() && (a * candidate - b).lpNorm<Eigen::Infinity>() > config_.equality_tolerance) ||
-        (avoidance_weight_ > 0. &&
+        (avoidance &&
          (inequalities*candidate-inequality_upper).maxCoeff() > config_.equality_tolerance) ||
         (candidate.array() < lower.array() - config_.equality_tolerance).any() ||
         (candidate.array() > upper.array() + config_.equality_tolerance).any()) {
@@ -707,6 +710,8 @@ SolveResult QpController::solve(const pinocchio::SE3 &desired_tool, double dt,
     }
     fresh_start_ = false;
     out.velocity = candidate.head(n);
+    if (hierarchy)
+      refinePosture(out, jt, a, reference, physical_q, lower, upper);
     out.relative_gain_scale = scale;
     out.ok = true;
     out.reason = "ok";

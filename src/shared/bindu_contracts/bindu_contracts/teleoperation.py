@@ -46,6 +46,11 @@ def load_tool_config(path, *, sources=None):
         if sources is not None:
             sources.append(timing_path)
         config = tool_with_timing(config, timing['teleop'], timing['solver'])
+    if 'shared_targets_from_prepare' in config:
+        prepare_path = resource_file(config.pop('shared_targets_from_prepare'), owner=path)
+        config['shared_prepare_positions'] = json.loads(prepare_path.read_text())['prepare_positions_rad']
+        if sources is not None:
+            sources.append(prepare_path)
     ground = config.get('vr_ground_limit')
     if ground is not None and 'max_penetration_m' not in ground and 'clearance_config' in ground:
         clearance_path = resource_file(ground['clearance_config'], owner=path)

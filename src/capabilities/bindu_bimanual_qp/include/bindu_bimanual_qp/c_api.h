@@ -78,6 +78,10 @@ int bq_coupled_locked_joints(void *handle, const char *names);
  * band. margin uses joint units, weight is nonnegative; zero disables it.
  * Call after every capture. Existing hard constraints remain unchanged. */
 int bq_limit_avoidance(void *handle, double margin, double weight);
+/* Opt in after capture. Last certified level is 1 (tool), 2 (arm margin),
+ * or 3 (posture), and zero for the ordinary solver or an unsuccessful call. */
+int bq_enable_hierarchical_posture(void *handle);
+int bq_posture_stage(void *handle);
 /* Additive ABI v1: measured/FK position allowance in radians, default zero.
  * Accepted references and output positions retain the original model bounds. */
 int bq_measured_limit_tolerance(void *handle, double tolerance);

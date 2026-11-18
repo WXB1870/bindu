@@ -84,6 +84,30 @@ TEST_F(CoreTest, LeftAndRightFrameJacobiansMatchFiniteDifferences) {
   checkJacobian(robot_->rightJacobian(), [this]() { return robot_->rightPose(); });
 }
 
+TEST_F(CoreTest, HierarchicalPostureRecoversAxialWristWhileHoldingTool) {
+  auto q = robot_->positions();
+  const int wrist = robot_->variables() - 1;
+  q[robot_->qIndex("right_joint_6")] = robot_->upperLimits()[wrist] - .025;
+  robot_->update(q);
+  // The grip point lies on joint 6's axis, so rolling it alone preserves
+  // both the grip point and shaft direction.
+  const pinocchio::SE3 grip(Eigen::Matrix3d::Identity(), Eigen::Vector3d(-.16, 0., 0.));
+  kin_->captureAxial(pinocchio::SE3::Identity(), grip,
+                    robot_->leftPose().actInv(robot_->rightPose() * grip));
+  const Eigen::VectorXd reference = robot_->activePositions();
+  const auto held = kin_->toolPose();
+  datq::Config config;
+  datq::QpController qp(*robot_, *kin_, config, reference);
+  qp.enableHierarchicalPosture();
+  qp.setLimitAvoidance(.15, .05);
+  const auto solved = qp.solve(held, .02, reference);
+  ASSERT_TRUE(solved.ok) << solved.reason;
+  EXPECT_EQ(solved.posture_stage, 3);
+  EXPECT_LT(solved.velocity[wrist], -.1);
+  EXPECT_LT((kin_->toolJacobian() * solved.velocity).norm(), 1e-6);
+  EXPECT_LT((kin_->relativeErrorJacobian() * solved.velocity).norm(), 1e-6);
+}
+
 TEST_F(CoreTest, IndependentTargetsHoldWaistAndInactiveArmWithoutClosure) {
   datq::RobotModel robot(TEST_URDF_PATH,"left_ee","right_ee","tool_frame",
                          left_names_,right_names_,{"waist_joint"});

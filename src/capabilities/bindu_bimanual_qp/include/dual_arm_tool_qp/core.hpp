@@ -43,6 +43,7 @@ struct SolveResult {
   double relative_error{0.0};
   double relative_gain_scale{1.0};
   int qp_status{-1};
+  int posture_stage{0};
 };
 
 // Fixed-base URDF; all nonfixed joints must be scalar. Selected shared joints
@@ -149,6 +150,7 @@ public:
   void setSharedMotionWeight(double weight);
   void setCoupledLockedJoints(const std::vector<std::string> &names);
   void setLimitAvoidance(double margin, double weight);
+  void enableHierarchicalPosture() { hierarchical_posture_ = true; reset(); }
   void setMeasuredLimitTolerance(double tolerance);
   void setPosturePolicy(const Eigen::VectorXd &reference,
                         const Eigen::VectorXd &lower, const Eigen::VectorXd &upper);
@@ -164,6 +166,10 @@ public:
   const Config &config() const { return config_; }
 
 private:
+  void refinePosture(SolveResult &out, const Eigen::MatrixXd &tool,
+                     const Eigen::MatrixXd &grasp, const Eigen::VectorXd &reference,
+                     const Eigen::VectorXd &physical_q, const Eigen::VectorXd &lower,
+                     const Eigen::VectorXd &upper) const;
   RobotModel &robot_;
   RigidToolKinematics &kin_;
   Config config_;
@@ -178,6 +184,7 @@ private:
   bool initialized_{false};
   bool fresh_start_{true};
   bool independent_{false};
+  bool hierarchical_posture_{false};
   std::vector<bool> coupled_locked_;
   double avoidance_margin_{0.}, avoidance_weight_{0.};
   double measured_limit_tolerance_{0.};

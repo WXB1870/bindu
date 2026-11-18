@@ -84,6 +84,9 @@ class BimanualQP:
                 len(set(locked)) != len(locked)):
             raise ValueError('BIMANUAL_COUPLED_LOCKED_JOINTS_CONFIG')
         self.coupled_locked_joints = tuple(locked)
+        self.hierarchical_posture = config.get('hierarchical_posture', False)
+        if type(self.hierarchical_posture) is not bool:
+            raise ValueError('BIMANUAL_HIERARCHICAL_POSTURE_CONFIG')
         motion_weight = config.get('shared_motion_weight', 0.)
         if (isinstance(motion_weight, bool) or not isinstance(motion_weight, (int, float)) or
                 not math.isfinite(motion_weight) or motion_weight < 0):
@@ -142,6 +145,13 @@ class BimanualQP:
                 raise ValueError('BIMANUAL_SHARED_MOTION_ABI_MISSING: rebuild bindu_bimanual_qp') from exc
             fn.argtypes,fn.restype=[c.c_void_p,c.c_double],c.c_int
         p, i, d = c.c_void_p, c.c_int, c.c_double
+        if self.hierarchical_posture:
+            try:
+                for name in ('bq_enable_hierarchical_posture', 'bq_posture_stage'):
+                    fn = getattr(lib, name)
+                    fn.argtypes, fn.restype = [p], i
+            except AttributeError as exc:
+                raise ValueError('BIMANUAL_HIERARCHICAL_POSTURE_ABI_MISSING') from exc
         string = c.c_char_p
         array = c.POINTER(d)
         for name, args, result in (
@@ -475,6 +485,9 @@ class BimanualQP:
                                      c.byref(self.native_config))
         if not ok:
             raise ValueError('BIMANUAL_CAPTURE:'+self._error())
+        hierarchy = self.hierarchical_posture and grasp_mode == 'right_axial' and self.left_axial is None
+        if hierarchy and not self.lib.bq_enable_hierarchical_posture(self.handle):
+            raise ValueError('BIMANUAL_HIERARCHICAL_POSTURE:' + self._error())
         self._apply_shared_motion_weight()
         self._apply_limit_avoidance()
         self._apply_coupled_locked_joints()
@@ -506,7 +519,10 @@ class BimanualQP:
         self.captured = True
         try:
             self.check_path(feedback, positions if reference is None else reference)
-            self.set_shared_targets(self.cfg.get('shared_targets'))
+            prepare = self.cfg.get('shared_prepare_positions') if hierarchy else None
+            targets = (self.cfg.get('shared_targets') if prepare is None else
+                       {name: prepare[name] for name in self.shared_names})
+            self.set_shared_targets(targets)
         except (ValueError, TypeError, TimeoutError):
             self.captured = False
             raise
@@ -1103,6 +1119,8 @@ class BimanualQP:
         if self.feedforward and target_stamp is not None:
             next_target_sample = (target_stamp, target.copy())
         self._check_solve_budget('validation', started, cpu_started, native_us, metrics[0], geometry_us)
+        if self.hierarchical_posture and self.grasp_mode == 'right_axial' and self.left_axial is None:
+            self.last_timing['posture_stage'] = self.lib.bq_posture_stage(self.handle)
         if self.feedforward:
             self.target_sample = next_target_sample
         return result
