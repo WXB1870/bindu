@@ -166,6 +166,14 @@ from bindu_runtime.simulation_devices import SimulationDevices,PhysicsJoints,Phy
             self.assertNotIn('target_stream_brake_lead_s',nodes['snowbot_adapter'])
             for name in ('teleop_tool','pico_control'):
                 self.assertIs(nodes[name]['position_contract'],True)
+                self.assertEqual(nodes[name]['vr_min_ground_clearance_m'],.1)
+            context['vr_min_ground_clearance_m']='0'
+            nodes={item['executable']:item['parameters'][0] for item in namespace['assemble'](context)
+                   if 'executable' in item}
+            for name in ('teleop_tool','pico_control'):
+                self.assertEqual(nodes[name]['vr_min_ground_clearance_m'],0.)
+                self.assertIs(type(nodes[name]['vr_min_ground_clearance_m']),float)
+            self.assertNotIn('vr_min_ground_clearance_m',nodes['snowbot_adapter'])
             context['target_stream_brake_lead_s']='.12'
             with self.assertRaisesRegex(ValueError,'SNOWBOT_BRAKE_LEAD_MOVED'):
                 namespace['assemble'](context)
@@ -236,6 +244,16 @@ from bindu_runtime.simulation_devices import SimulationDevices,PhysicsJoints,Phy
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_vr_ground_clearance_rejects_invalid_values(self):
+        recipe = json.loads((package_share('snowbot_bringup')/'config/deployments/snowbot_vr_real.json').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'site.json'
+            for value in (-.1, True, None, float('inf'), 'invalid'):
+                recipe['arguments']['vr_min_ground_clearance_m'] = value
+                path.write_text(json.dumps(recipe))
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'VR_MIN_GROUND_CLEARANCE_M'):
+                    load_deployment(path, SHARE)
+
     def test_target_brake_lead_recipe_rejects_the_retired_override(self):
         recipe=json.loads((package_share("snowbot_bringup")/'config/deployments/snowbot_vr_real.json').read_text())
         with tempfile.TemporaryDirectory() as tmp:

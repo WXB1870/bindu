@@ -5,6 +5,7 @@ import hashlib
 from pathlib import Path
 from bindu_contracts.runtime_mode import resolve_mode
 from bindu_contracts.resources import resource_file
+from bindu_contracts.teleoperation import vr_ground_clearance_m
 
 
 COMMON = {'namespace', 'profile', 'bimanual_config', 'side', 'tool_input_source',
@@ -84,6 +85,8 @@ def load_deployment(path, share):
     if isinstance(args, dict) and 'target_stream_brake_lead_s' in args:
         raise ValueError('SNOWBOT_BRAKE_LEAD_MOVED: set execution.target_stream_brake_lead_s in parameters_config')
     allowed = EXECUTION if execution_only else (COMMON if version == 1 else COMMON-{'profile', 'bimanual_config'} | {'robot_config'})
+    if not execution_only and version == 2 and data.get('robot_package') == 'snowbot_bringup':
+        allowed |= {'vr_min_ground_clearance_m'}
     if not isinstance(args, dict) or set(args)-allowed:
         raise ValueError('TELEOP_DEPLOYMENT_ARGUMENT')
     configured_limits = {key: args[key] for key in TARGET_STREAM_LIMIT_DEFAULTS if key in args}
@@ -129,6 +132,11 @@ def load_deployment(path, share):
             continue
         if key in configured_limits:
             result[key] = str(configured_limits[key])
+            continue
+        if key == 'vr_min_ground_clearance_m':
+            if args.get('tool_input_source') != 'vr':
+                raise ValueError('VR_GROUND_CLEARANCE_REQUIRES_VR')
+            result[key] = str(vr_ground_clearance_m(value))
             continue
         if not isinstance(value, (str, bool, int)):
             raise ValueError('TELEOP_DEPLOYMENT_VALUE:'+key)

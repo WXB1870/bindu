@@ -18,6 +18,23 @@ def tool_with_timing(config, teleop, solver):
                 solve_timeout_us=round(solver['timeout_s'] * 1e6))
 
 
+def vr_ground_clearance_m(raw):
+    try:
+        value = float(raw) if type(raw) in (int, float, str) else math.nan
+    except (ValueError, OverflowError):
+        value = math.nan
+    if not math.isfinite(value) or value < 0:
+        raise ValueError('VR_MIN_GROUND_CLEARANCE_M')
+    return value
+
+
+def apply_vr_ground_clearance(config, clearance):
+    ground = config.get('vr_ground_limit')
+    if ground is None:
+        raise ValueError('VR_GROUND_LIMIT_GEOMETRY_REQUIRED')
+    return dict(config, vr_ground_limit=dict(ground, max_penetration_m=-vr_ground_clearance_m(clearance)))
+
+
 def load_tool_config(path, *, sources=None):
     """Read standalone tool settings, resolving shared defaults when declared."""
     config = json.loads(Path(path).read_text())
@@ -29,6 +46,14 @@ def load_tool_config(path, *, sources=None):
         if sources is not None:
             sources.append(timing_path)
         config = tool_with_timing(config, timing['teleop'], timing['solver'])
+    ground = config.get('vr_ground_limit')
+    if ground is not None and 'max_penetration_m' not in ground and 'clearance_config' in ground:
+        clearance_path = resource_file(ground['clearance_config'], owner=path)
+        clearance = json.loads(clearance_path.read_text())['arguments']['vr_min_ground_clearance_m']
+        if sources is not None:
+            sources.append(clearance_path)
+        config = apply_vr_ground_clearance(config, clearance)
+        config['vr_ground_limit']['clearance_config'] = str(clearance_path)
     return config
 
 
