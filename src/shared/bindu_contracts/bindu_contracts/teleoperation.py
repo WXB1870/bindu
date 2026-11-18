@@ -23,7 +23,7 @@ def vr_ground_clearance_m(raw):
         value = float(raw) if type(raw) in (int, float, str) else math.nan
     except (ValueError, OverflowError):
         value = math.nan
-    if not math.isfinite(value) or value < 0:
+    if not math.isfinite(value):
         raise ValueError('VR_MIN_GROUND_CLEARANCE_M')
     return value
 
