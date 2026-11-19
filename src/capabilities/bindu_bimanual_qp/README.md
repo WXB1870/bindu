@@ -113,7 +113,7 @@ Python 调用入口为 [bindu_kinematics/bimanual.py](../bindu_kinematics/bindu_
 
 `posture_policy.reference`使用`initial_capture`：以接合时实测姿态作为既有软偏好，实测边界和目标参考边界仍独立检查。
 
-肘腕舒适带、固定准备姿态回归及末端任务优先的第二层姿态优化均列为**未实现项**，保留在`xavier/posture-optimization`开发分支；不属于118最后部署的`df2645a`，主线不启用这些候选实现或配置。
+`hierarchical_posture`默认关闭，可在单轴或双轴握持配方中显式启用。分层求解先确定工具跟踪与握持闭合，再用剩余自由度改善手臂限位余量，最后优化参考姿态。配置`shared_targets_from_prepare`时，最后一层使用准备位中的共享关节目标。`timing.posture_stage`记录实际完成的层级。
 
 可选软代价只惩罚作用带内朝模型／profile硬界的速度，距离同时参考求解状态和已接纳参考；向内退出不加此代价。每次捕获后通过`bq_limit_avoidance`设置，ABI v1布局不变，旧库缺接口须重建。启用需正宽度、非负权重且两侧作用带不重叠，通用默认关闭；Snowbot real配方启用`margin=0.15 rad、weight=0.05`。它不主动回退、不保证固定余量，原有硬限位、姿态包络、握持、碰撞和停止保护保持；`reference`模式沿用原实测保护。
 

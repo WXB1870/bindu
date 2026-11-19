@@ -500,7 +500,7 @@ class BimanualQP:
                                      c.byref(self.native_config))
         if not ok:
             raise ValueError('BIMANUAL_CAPTURE:'+self._error())
-        hierarchy = self.hierarchical_posture and grasp_mode == 'right_axial' and self.left_axial is None
+        hierarchy = self.hierarchical_posture and grasp_mode == 'right_axial'
         if hierarchy and not self.lib.bq_enable_hierarchical_posture(self.handle):
             raise ValueError('BIMANUAL_HIERARCHICAL_POSTURE:' + self._error())
         self._apply_shared_motion_weight()
@@ -1165,7 +1165,7 @@ class BimanualQP:
         if self.feedforward and target_stamp is not None:
             next_target_sample = (target_stamp, target.copy())
         self._check_solve_budget('validation', started, cpu_started, native_us, metrics[0], geometry_us)
-        if self.hierarchical_posture and self.grasp_mode == 'right_axial' and self.left_axial is None:
+        if self.hierarchical_posture and self.grasp_mode == 'right_axial':
             self.last_timing['posture_stage'] = self.lib.bq_posture_stage(self.handle)
         if self.feedforward:
             self.target_sample = next_target_sample

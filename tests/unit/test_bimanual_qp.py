@@ -691,6 +691,30 @@ class NativeBimanual(unittest.TestCase):
         self.feedback=dict.fromkeys(self.qp.model_names,0.)
         self.feedback.update(self.pose)
 
+    def test_measured_dual_axial_grasp_can_enable_hierarchical_posture(self):
+        held_tool = self.qp.capture(self.feedback)
+        relative = self.qp.grasp_reference
+        right_in_left = -relative[:3, 3] / np.linalg.norm(relative[:3, 3])
+        right_axis = (relative[:3, :3].T @ right_in_left).tolist()
+        left_axis = np.eye(3)[np.argmin(np.abs(right_in_left))].tolist()
+        cfg = dict(self.config, simulation_only=False, reference_kinematics=True,
+                   grasp_reference_source='measured_axial', right_to_tool=np.eye(4).ravel().tolist(),
+                   grasp_position_tolerance_m=.01, grasp_rotation_tolerance_rad=.1,
+                   right_axial_grasp={'axis_in_tool': right_axis, 'grip_in_right_flange_m': [0., 0., 0.]},
+                   left_axial_grasp={'axis_in_left_flange': left_axis, 'grip_in_left_flange_m': [0., 0., 0.]})
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                solver = BimanualQP(dict(cfg, hierarchical_posture=enabled), self.profile)
+                self.addCleanup(solver.close)
+                target = solver.capture(self.feedback)
+                np.testing.assert_allclose(target, held_tool, atol=1e-8)
+                _, metrics = propose(solver, self.feedback, target)
+                self.assertLess(metrics[1], 1e-6)
+                if enabled:
+                    self.assertIn(solver.last_timing.get('posture_stage'), (1, 2, 3))
+                else:
+                    self.assertNotIn('posture_stage', solver.last_timing)
+
     def test_tool_capture_keeps_nominal_anchor_and_measured_grasp_separate(self):
         qp=BimanualQP(dict(self.config,reference_kinematics=True),self.profile)
         self.addCleanup(qp.close)
