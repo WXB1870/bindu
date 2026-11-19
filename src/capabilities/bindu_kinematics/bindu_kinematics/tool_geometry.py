@@ -518,10 +518,13 @@ def make_collision_checker(urdf, recipe, conservative_convex=False, *, tool_pres
     contact_endpoint_tolerance = recipe.get('shaft_contact_endpoint_tolerance_m', 0.)
     if not set(contacts).issubset(names):
         raise ValueError('UNKNOWN_SHAFT_CONTACT_LINK')
+    shaft_links = set(recipe.get('shaft_collision_links', names))
+    if not shaft_links or not shaft_links.issubset(names):
+        raise ValueError('INVALID_SHAFT_COLLISION_LINKS')
     def shaft_queries(contact_bands, *, measured_centers=False):
         segments = {}
         segment_cache = {}
-        for name in set(names):
+        for name in shaft_links:
             spans = [tuple(ends)]
             if name in contact_bands:
                 center, half_length = contact_bands[name]['center_m'], contact_bands[name]['half_length_m']
@@ -556,7 +559,7 @@ def make_collision_checker(urdf, recipe, conservative_convex=False, *, tool_pres
                 tool_parts.append(('HANDLE',shape,center))
         tool_ids = {id(shape): i for i, (_, shape, _) in enumerate(tool_parts)}
         body_queries = [(i, j) for i, name in enumerate(names)
-                        for j in ([0] if has_pan else [])+[tool_ids[id(shape)] for shape, _ in segments[name]]]
+                        for j in ([0] if has_pan else [])+[tool_ids[id(shape)] for shape, _ in segments.get(name, ())]]
         body_queries += [(i,handle_ids[id(shape)]) for i,shape,_ in handle_queries]
         body_indices, part_indices = np.array(body_queries).T
         return tool_parts, body_queries, body_indices, part_indices
