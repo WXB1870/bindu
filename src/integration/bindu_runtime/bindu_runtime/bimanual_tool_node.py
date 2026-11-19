@@ -183,6 +183,8 @@ class BimanualToolNode(RuntimeNode):
                 raise RuntimeError('BIMANUAL_RECOVERY_OWNERSHIP_UNRESOLVED')
             barrier=dict(instance_id=instance_id,epoch=grant.epoch+int(grant.ok),
                          lease_active=False,requested=requested)
+        idle_without_tool_barrier=(barrier is None and not self.stop_unconfirmed and
+                                   s.state=='IDLE' and s.code=='OK')
         if barrier is None:
             barrier=dict(instance_id=request.execution_instance_id,epoch=request.epoch,
                          lease_active=False,requested=seconds(s.feedback_stamp))
@@ -190,7 +192,7 @@ class BimanualToolNode(RuntimeNode):
                 profile_hash=self.profile.digest,simulated=self.simulation,
                 now=self.now(),max_age=self.cfg['feedback_max_age'],
                 at_rest=lambda joints:joints_at_rest(joints,self.names,self.profile.feedback_tolerances.get('joint_velocity',.01))) or
-                s.state not in ('READY','CANCELED','SUCCEEDED') and
+                s.state not in ('READY','CANCELED','SUCCEEDED') and not idle_without_tool_barrier and
                 not (s.state=='FAILED' and s.code=='DEVICE_FEEDBACK_ERROR' and not self.stop_unconfirmed)):
             raise RuntimeError('BIMANUAL_RECOVERY_STOP_NOT_CONFIRMED:'+s.code)
 

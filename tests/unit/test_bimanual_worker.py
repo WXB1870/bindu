@@ -236,6 +236,21 @@ class ToolRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await owner.recover(request,SimpleNamespace())).ok)
         self.factory.assert_not_called()
 
+    async def test_idle_arm_recovery_requires_no_tool_stop_or_acquisition_barrier(self):
+        owner,request=self.owner()
+        owner.state.state,owner.state.code='IDLE','OK'
+        self.assertFalse((await owner.recover(request,SimpleNamespace())).ok)
+        owner.stop_unconfirmed=False
+        future=Mock();future.done.return_value=True
+        future.result.return_value=SimpleNamespace(ok=False,epoch=4,lease_id='',profile_hash='profile')
+        owner.unresolved_acquisition=(future,'executor',9.8)
+        self.assertFalse((await owner.recover(request,SimpleNamespace())).ok)
+        owner.unresolved_acquisition=None
+        owner.state.feedback_stamp=9.0
+        self.assertFalse((await owner.recover(request,SimpleNamespace())).ok)
+        owner.state.feedback_stamp=9.99
+        self.assertTrue((await owner.recover(request,SimpleNamespace())).ok)
+
     async def test_persistent_fault_owner_or_invalid_stop_blocks_without_restarting(self):
         for change in ({'lease_active':True},{'lease_epoch':5},{'feedback_stamp':9.0},
                        {'stop_failures':['driver']},{'state':'STOPPING'},
