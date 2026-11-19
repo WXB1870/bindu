@@ -207,17 +207,19 @@ Snowbot统一位置配方的`head_control=true`接入[头部控制](../../../../
 
 ### 相对位姿映射
 
-Snowbot统一位置配方使用`vr_tool_mapping=hand_line_midpoint`，模拟与实机接口共用：双手柄中点增量控制双握点中点，手柄连线的相对转向与剥离连线转动后的双腕轴向转角合成整体旋转。平移与整体旋转共用本次接合锁定的方向，手腕／法兰姿态不旋转操作轴。刚握与虚握使用同一输入映射；杆轴改变不要求左手腕同时转动。旧配方未配置此字段时保留原腕姿映射。
+Snowbot统一位置配方使用`vr_tool_mapping=hand_line_midpoint`，模拟与实机接口共用。双手柄中点增量控制工具控制点，连线转向控制摆杆，去掉连线摆动后的双腕轴向转角取平均。配置`vr_shaft_axis_in_tool`时，先按连线摆动更新标定的铲杆轴，再绕更新后的杆轴施加双腕转角；`tool_tracking_point_in_tool_m`给出该轴上的控制点。未提供杆轴标定的配方沿用手柄连线的旋转轴和双握点中点。旧配方未选择`hand_line_midpoint`时沿用原腕姿映射。
 
-WebXR位姿先由[robot_pose](bindu_teleoperation/vr/mapping.py)统一轴向，再以锁定的水平旋转同时校正平移和旋转方向。设手柄中点为`m`／`m0`，工具基准为`p0`／`R0`，标定握点中点在工具系中为`c`，本次方向标定为`C`、比例为`s`；由连线转向与双腕自转得到`R_target`后：
+WebXR位姿先由[robot_pose](bindu_teleoperation/vr/mapping.py)统一轴向，再以锁定的水平旋转同时校正平移和摆动方向。设手柄中点为`m`／`m0`，工具基准为`p0`／`R0`，工具坐标系里的控制点为`c`，本次方向标定为`C`、比例为`s`。设底座坐标系下的连线摆动为`H`，标定铲杆轴为`a`，双腕拧转角为`theta`。
 
 ```text
-R_target = C * R_pair * transpose(R_pair0) * transpose(C) * R0
-midpoint_target = p0 + R0 * c + s * C * (m - m0)
-p_target = midpoint_target - R_target * c
+shaft0 = R0 * a
+shaft = H * shaft0
+R_target = rotate_about(shaft, theta) * shortest_rotation(shaft0, shaft) * R0
+point_target = p0 + R0 * c + s * C * (m - m0)
+p_target = point_target - R_target * c
 ```
 
-这使原地转动围绕双握点中点，保留真实铲体原点、尺寸与碰撞几何；不因远处铲头原点产生额外手部位移。普通双臂模式仍各自跟随对应手柄。
+纯拧转时，`point_target`和杆轴方向固定。工具原点、铲面和偏轴握点仍按完整刚体位姿更新。普通双臂接收各自的手柄输入。
 
 接合、换握或恢复后重建输入基准；松握期间的移手／转腕不累积，异步捕获完成时同步重锁最新输入，首个目标对齐确认保持工具参考。目标采用上表的基座系SE(3)表达；旧单臂`v34_anchor`组合语义保留。
 

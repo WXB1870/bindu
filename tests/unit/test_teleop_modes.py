@@ -466,14 +466,16 @@ class DeployedToolMappingTests(unittest.TestCase):
         self.session=BimanualSession(self.config,1,0.)
         self.seq=0
 
-    def feed(self,t,angle=0.,offset=(0.,0.,0.),held=True,clutch=0):
+    def feed(self,t,angle=0.,offset=(0.,0.,0.),held=True,clutch=0,roll=0.):
         from scipy.spatial.transform import Rotation
         from bindu_teleoperation.vr.mapping import OPENXR_TO_ROBOT
         swing=Rotation.from_euler('z',angle).as_matrix()
+        twist=Rotation.from_rotvec(roll*swing[:,0]).as_matrix()
         self.seq+=1;frames=[]
         for side,x in (('left',.17),('right',-.17)):
             # Change the line direction while both wrist orientations stay fixed.
             pose=np.eye(4);pose[:3,3]=swing @ [x,0.,0.]+np.array(offset)
+            pose[:3,:3]=twist
             raw=OPENXR_TO_ROBOT.T @ pose @ OPENXR_TO_ROBOT
             frames.append(VRFrame('pico',self.seq,t,side,tuple(raw.ravel()),grip=float(held),
                                   clutch_seq=clutch,mapping='pico_snowbot_v1',head_pose=tuple(np.eye(4).ravel()),
@@ -485,7 +487,7 @@ class DeployedToolMappingTests(unittest.TestCase):
         self.session.capture(home)
         np.testing.assert_allclose(self.session.target,home,atol=1e-12)
 
-    def test_shared_recipe_moves_rod_axis_without_wrist_rotation_and_keeps_grip_midpoint(self):
+    def test_shared_recipe_moves_rod_axis_without_wrist_rotation(self):
         from scipy.spatial.transform import Rotation
         home=np.array(self.config['left_to_tool']).reshape(4,4)
         self.engage(.1,home)
@@ -494,8 +496,26 @@ class DeployedToolMappingTests(unittest.TestCase):
         for i,angle in enumerate((.15,.4,-.2)):
             self.feed(.18+i*.01,angle)
             target=self.session.target
-            np.testing.assert_allclose(target[:3,:3],Rotation.from_euler('z',angle).as_matrix() @ home[:3,:3],atol=1e-12)
+            shaft=self.config['vr_shaft_axis_in_tool']
+            np.testing.assert_allclose(target[:3,:3] @ shaft,
+                Rotation.from_euler('z',angle).as_matrix() @ home[:3,:3] @ shaft,atol=1e-12)
             np.testing.assert_allclose(target[:3,3]+target[:3,:3] @ point,midpoint,atol=1e-12)
+
+    def test_twist_preserves_tilted_shaft_and_tracks_midpoint_translation(self):
+        from scipy.spatial.transform import Rotation
+        home=np.array(self.config['left_to_tool']).reshape(4,4)
+        self.engage(.1,home)
+        self.feed(.18,angle=.4)
+        tilted=self.session.target.copy()
+        shift=np.array([.06,-.02,.01])
+        self.feed(.19,angle=.4,roll=.53,offset=shift)
+        target=self.session.target
+        pt=self.config['tool_tracking_point_in_tool_m']
+        axis=tilted[:3,:3] @ self.config['vr_shaft_axis_in_tool']
+        np.testing.assert_allclose(target[:3,:3],
+            Rotation.from_rotvec(.53*axis).as_matrix() @ tilted[:3,:3],atol=1e-12)
+        np.testing.assert_allclose(target[:3,3]+target[:3,:3] @ pt,
+            tilted[:3,3]+tilted[:3,:3] @ pt+shift,atol=1e-12)
 
     def test_arbitrary_clutches_keep_fixed_spatial_axes_and_midpoint(self):
         from scipy.spatial.transform import Rotation
@@ -505,6 +525,7 @@ class DeployedToolMappingTests(unittest.TestCase):
         for yaw in (0.,.6):
             for clutch in ((.3,-.6,.8),(-.5,.2,-.4)):
                 cfg=dict(self.config,operator_yaw_rad=yaw)
+                cfg.pop('vr_shaft_axis_in_tool',None)
                 hands=[np.eye(4),np.eye(4)]
                 line=Rotation.from_euler('xyz',clutch).as_matrix()
                 for hand,x,angles in zip(hands,(.17,-.17),((.4,.1,-.5),(-.2,.7,.3))):
@@ -545,6 +566,7 @@ class DeployedToolMappingTests(unittest.TestCase):
         self.assertIsNone(self.session.target)
         home=np.eye(4)
         self.engage(.3,home,angle=.4,offset=(.1,.2,0.),clutch=1)
+        self.feed(.38,angle=.4,offset=(.1,.2,0.),clutch=1)
         np.testing.assert_allclose(self.session.target,home,atol=1e-12)
 
     def test_mapping_and_degenerate_mounts_fail_before_input(self):

@@ -222,7 +222,10 @@ class DualArmFilterTests(unittest.TestCase):
                             else:self.feed(session,1.09,np.array([.04*direction,.04*direction]))
                             target=session.target[0] if ordinary else session.target
                             origin=home[0] if ordinary else home
-                            if turning:delta=rotation_log(target[:3,:3] @ origin[:3,:3].T)
+                            if turning and not ordinary:
+                                # The input filter preserves spatial axes before shaft remapping.
+                                delta=rotation_log(session.current_input[:3,:3] @ session.anchor_input[:3,:3].T)
+                            elif turning:delta=rotation_log(target[:3,:3] @ origin[:3,:3].T)
                             else:
                                 point=np.zeros(3) if ordinary else session.control_point_in_tool
                                 delta=target[:3,3]+target[:3,:3] @ point-origin[:3,3]-origin[:3,:3] @ point

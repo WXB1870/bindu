@@ -4,7 +4,7 @@ import uuid
 from dataclasses import dataclass
 import numpy as np
 from bindu_contracts.teleoperation import tool_grasp_mode
-from .vr.mapping import robot_pose, relative_target, pose_matrix, direction_reference, engagement_yaw, headset_pose
+from .vr.mapping import robot_pose, relative_target, pose_matrix, direction_reference, engagement_yaw, headset_pose, mapping_rotation
 from .vr.one_euro import rotation_log, rotation_exp, configured_pose_filter
 
 
@@ -84,6 +84,15 @@ class BimanualSession:
                 raise ValueError('VR_TOOL_GRIP_GEOMETRY')
             self.control_point_in_tool=(points[0]+points[1])/2
             config=dict(config,two_hand_rod=True,rod_axis_in_tool=(axis/spacing).tolist())
+        self.shaft_axis = None
+        if mapping=='hand_line_midpoint' and 'vr_shaft_axis_in_tool' in config:
+            shaft=np.asarray(config['vr_shaft_axis_in_tool'],dtype=float)
+            point=np.asarray(config.get('tool_tracking_point_in_tool_m'),dtype=float)
+            if (shaft.shape!=(3,) or not np.isclose(np.linalg.norm(shaft),1.) or
+                    point.shape!=(3,) or not np.isfinite(point).all()):
+                raise ValueError('VR_TOOL_SHAFT_GEOMETRY')
+            self.shaft_axis=shaft
+            self.control_point_in_tool=point
         self.cfg = config
         self.pair_max_skew_s = float(config.get('pair_max_skew_s',.02))
         if not math.isfinite(self.pair_max_skew_s) or self.pair_max_skew_s <= 0:
@@ -201,12 +210,23 @@ class BimanualSession:
         target=np.asarray(relative_target(self.anchor_input,self.current_input,self.anchor_tool,
             self.cfg['position_scale'],mapping_mode='robot_base',
             operator_yaw_rad=self.mapping_yaw)).reshape(4,4)
-        # paired_rod_pose already combines line swing and relative wrist twist.
-        # Map that complete rotation through the SAME fixed basis as position.
-        # Aligning human/robot shaft axes here would rotate the operator's axes
-        # on every capture, even for an otherwise identical spatial motion.
-        # Human translation moves the grip midpoint. Keep the real tool/CAD
-        # origin unchanged and rotate it around that point, not around its tip.
+        if self.shaft_axis is not None:
+            home=self.anchor_tool[:3,:3]
+            relative=target[:3,:3] @ home.T
+            input_basis=mapping_rotation('robot_base',self.mapping_yaw) @ self.anchor_input[:3,:3]
+            before=input_basis[:,0]
+            current=relative @ before
+            swing=self.rod_swing(before,current,input_basis[:,1])
+            # Recover swing and twist from the filtered paired pose, then
+            # apply only the wrist twist around the swung physical shaft.
+            roll=float(rotation_log(relative @ swing.T) @ current)
+            shaft_before=home @ self.shaft_axis
+            shaft_after=swing @ shaft_before
+            transverse=np.cross(shaft_before,np.eye(3)[np.argmin(abs(shaft_before))])
+            shaft_swing=self.rod_swing(shaft_before,shaft_after,transverse/np.linalg.norm(transverse))
+            target[:3,:3]=rotation_exp(shaft_after*roll) @ shaft_swing @ home
+        # The paired pose already combines line swing and wrist twist.
+        # Preserve the translated control point when reconstructing the tool origin.
         target[:3,3]+=(self.anchor_tool[:3,:3]-target[:3,:3]) @ self.control_point_in_tool
         return target
 
