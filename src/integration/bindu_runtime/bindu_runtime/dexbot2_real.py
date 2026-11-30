@@ -15,7 +15,7 @@ from .dexbot2_sources import Dexbot2FixedBaseMpc, Dexbot2MpcReference
 
 
 class Dexbot2Real(Dexbot2Node):
-    def __init__(self):
+    def __init__(self, compliance_factory=None):
         super().__init__('real')
         readonly = ParameterDescriptor(read_only=True)
         self.enabled = self.declare_parameter('command_enabled', False, descriptor=readonly).value
@@ -38,6 +38,9 @@ class Dexbot2Real(Dexbot2Node):
         self.observer = Dexbot2RtObserver(self.device)
         self.real_session = Dexbot2RealSession(
             self.robot.profile, self.device, self.gains, self._send, self._drop_publisher)
+        self.compliance = compliance_factory(self) if compliance_factory is not None else None
+        if self.compliance is not None and not self.reference_topic:
+            raise ValueError('DEXBOT2_COMPLIANCE_REQUIRES_ONLINE_MPC')
         self.create_service(Trigger, '~/prepare', self._prepare)
         self.create_service(Trigger, '~/release', lambda request, reply: self._select('release', reply))
 
@@ -134,13 +137,20 @@ class Dexbot2Real(Dexbot2Node):
     def _ready(self, now, feedback):
         ready = super()._ready(now, feedback)
         if self.requested == 'mpc' and self.reference_topic:
-            return ready and self.mpc_reference is not None and now < self.mpc_reference.expires
+            return (ready and self.mpc_reference is not None and now < self.mpc_reference.expires and
+                    (self.compliance is None or self.compliance.ready(feedback, now)))
         return ready
+
+    def _clear_mpc(self):
+        super()._clear_mpc()
+        if self.compliance is not None:
+            self.compliance.reset()
 
     def _make_mpc(self, feedback):
         reference = (lambda: self.mpc_reference) if self.reference_topic else None
         return Dexbot2FixedBaseMpc.from_measured(
-            self.ocs2_bridge, self.mpc_task, self.robot, feedback.positions, self.displacement, reference=reference)
+            self.ocs2_bridge, self.mpc_task, self.robot, feedback.positions, self.displacement,
+            reference=reference, compliance=self.compliance)
 
     def _advance(self, feedback, now, monotonic_now):
         previous = self.real_session.phase

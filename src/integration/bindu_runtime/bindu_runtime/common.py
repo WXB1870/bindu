@@ -5,6 +5,7 @@ from pathlib import Path
 import rclpy
 from rclpy.node import Node
 from rclpy.executors import MultiThreadedExecutor, SingleThreadedExecutor
+from rclpy.impl.implementation_singleton import rclpy_implementation
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from rclpy.parameter import Parameter
 from rcl_interfaces.msg import ParameterDescriptor
@@ -101,6 +102,10 @@ def spin(factory, threaded=True):
         executor.spin()
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
+    except rclpy_implementation.RCLError:
+        # rclpy can invalidate the context while the executor builds its wait set.
+        if rclpy.ok():
+            raise
     finally:
         # Terminal SIGINT and launch's forwarded SIGINT may arrive together.
         # Once teardown starts, let the bounded writer flush finish once.

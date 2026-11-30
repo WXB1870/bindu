@@ -1,5 +1,6 @@
 """Exercise the Orin real protocol against the vendor's no-hardware CSP fixture."""
 import argparse
+from copy import deepcopy
 import json
 import math
 import os
@@ -8,7 +9,7 @@ import signal
 import time
 
 import rclpy
-from geometry_msgs.msg import Transform
+from geometry_msgs.msg import Transform, Vector3Stamped
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import JointState
@@ -23,16 +24,21 @@ from soem_shm_control.msg import RobotCommand
 class Probe(Node):
     topic = '/robot/joint_position_command'
 
-    def __init__(self, right_arm_pdo=False, online_reference=False):
+    def __init__(self, right_arm_pdo=False, online_reference=False, compliance=False):
         super().__init__('dexbot2_csp_graph_probe')
         self.state, self.packets, self.positions = {}, [], []
         self.mode_seen = []
         self.first_csp = None
         self.pdo = []
-        self.online_reference = online_reference
+        self.online_reference = online_reference or compliance
+        self.compliance = compliance
+        self.offsets = []
+        if compliance:
+            self.create_subscription(Vector3Stamped, '/dexbot2_real/compliance_offset',
+                                     lambda msg: self.offsets.append(msg.vector), qos_profile_sensor_data)
         self.reference = None
         self.next_reference_at = 0.
-        if online_reference:
+        if self.online_reference:
             self.reference_pub = self.create_publisher(MultiDOFJointTrajectory, 'mpc/reference', 1)
         if right_arm_pdo:
             from soem_shm_control.msg import RightArmPdo
@@ -65,6 +71,9 @@ class Probe(Node):
         now = time.monotonic()
         if self.reference is not None and now >= self.next_reference_at:
             self.reference.header.stamp = self.get_clock().now().to_msg()
+            if self.compliance:
+                for point in self.reference.points:
+                    point.transforms[0].translation.x += .001
             self.reference_pub.publish(self.reference)
             self.next_reference_at = now + .10
         if not self.feed:
@@ -146,7 +155,7 @@ class Probe(Node):
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.joint_names = ['right_hand']
         for offset in (0, 250_000_000, 500_000_000):
-            point = MultiDOFJointTrajectoryPoint(transforms=[target])
+            point = MultiDOFJointTrajectoryPoint(transforms=[deepcopy(target)])
             point.time_from_start.nanosec = offset
             msg.points.append(point)
         return msg
@@ -198,6 +207,9 @@ class Probe(Node):
                    5., 'MPC changes measured right arm')
         assert abs(self.positions[-1][14] + .2) < 1e-10
         assert self.count_publishers(self.topic) == 1
+        if self.compliance:
+            self.until(lambda: any(offset.y > .0001 for offset in self.offsets), 5., 'bounded load correction')
+            assert max(math.hypot(v.x, v.y, v.z) for v in self.offsets) <= .002000001
 
         self.request('teleop')
         self.until(lambda: self.at('active', 'teleop', 3), 8., 'teleop regained exit')
@@ -214,8 +226,15 @@ class Probe(Node):
         if self.online_reference:
             self.request('mpc')
             self.reference = self.measured_reference()
+            self.offsets.clear()
             self.until(lambda: self.at('active', 'mpc', 4), 35., 'next local RT session with online reference')
-            self.reference = None
+            if self.compliance:
+                self.until(lambda: bool(self.offsets), 2., 'new compliance session')
+                assert (self.offsets[0].x, self.offsets[0].y, self.offsets[0].z) == (0., 0., 0.)
+                self.until(lambda: any(offset.y > .0001 for offset in self.offsets), 5., 'reacquired load')
+                os.kill(fixture_pid, signal.SIGUSR2)
+            else:
+                self.reference = None
         else:
             self.request('teleop')
             self.until(lambda: self.at('active', 'teleop', 4), 8., 'next local RT session')
@@ -223,7 +242,8 @@ class Probe(Node):
         self.until(lambda: self.at('fault') and not self.count_publishers(self.topic)
                    and self.state.get('rt_state') == 1, 5., 'source loss stops wire output')
         if self.online_reference:
-            assert self.state['reason'] == 'DEXBOT2_MPC_REFERENCE_EXPIRED', self.state
+            reason = 'DEXBOT2_COMPLIANCE_FEEDBACK_LOST' if self.compliance else 'DEXBOT2_MPC_REFERENCE_EXPIRED'
+            assert self.state['reason'] == reason, self.state
         self.request('prepare', success=False)
         assert all(len(q) == 48 and math.isfinite(q[14]) for _, q in self.packets)
         print('PASS', dict(command_packets=len(self.packets), feedback_samples=len(self.positions),
@@ -235,13 +255,15 @@ def main():
     parser.add_argument('--fixture-pid', required=True, type=int)
     parser.add_argument('--right-arm-pdo', action='store_true')
     parser.add_argument('--online-reference', action='store_true')
+    parser.add_argument('--compliance', action='store_true')
     args = parser.parse_args()
     name = Path(os.readlink(f'/proc/{args.fixture_pid}/exe')).name
     if (name != 'dexbot2_csp_fixture' or os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') != 'LOCALHOST' or
             os.environ.get('ROS_DOMAIN_ID', '0') == '0'):
         raise SystemExit('Only run this test with the no-hardware CSP fixture in an isolated ROS domain')
     rclpy.init()
-    probe = Probe(right_arm_pdo=args.right_arm_pdo, online_reference=args.online_reference)
+    probe = Probe(right_arm_pdo=args.right_arm_pdo, online_reference=args.online_reference,
+                  compliance=args.compliance)
     try:
         probe.run(args.fixture_pid)
         if args.right_arm_pdo:

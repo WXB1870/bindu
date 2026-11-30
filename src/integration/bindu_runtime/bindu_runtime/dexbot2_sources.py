@@ -129,10 +129,12 @@ class Dexbot2MpcReference:
 class Dexbot2FixedBaseMpc:
     """One outstanding OCS2 solve using measured q and a Cartesian horizon."""
 
-    def __init__(self, command, arm_names, model_joints, *, context=None, reference=None, anchor=None):
+    def __init__(self, command, arm_names, model_joints, *, context=None, reference=None, anchor=None,
+                 compliance=None):
         if len(command) != 8 or command[5] != 'fixed-arm':
             raise ValueError('DEXBOT2_MPC_REQUIRES_FIXED_ARM_BRIDGE')
         self.reference = reference
+        self.compliance = compliance
         self.anchor = anchor
         self.first_reference = None
         self.arm_names = frozenset(arm_names)
@@ -149,7 +151,7 @@ class Dexbot2FixedBaseMpc:
         self.last_requested = 0.
 
     @classmethod
-    def from_measured(cls, bridge, task, robot, measured, displacement, *, reference=None):
+    def from_measured(cls, bridge, task, robot, measured, displacement, *, reference=None, compliance=None):
         import numpy as np
         import pinocchio as pin
 
@@ -189,7 +191,7 @@ class Dexbot2FixedBaseMpc:
             args = [bridge, task, str(path/'captured.urdf'), str(path/'codegen'),
                     str(path/'reference.txt'), 'fixed-arm', '1', '1']
             source = cls(args, robot.active_joints, robot.active_joints, context=context,
-                         reference=reference, anchor=(*pose.translation, *quaternion))
+                         reference=reference, anchor=(*pose.translation, *quaternion), compliance=compliance)
         except BaseException:
             directory.cleanup()
             raise
@@ -228,6 +230,7 @@ class Dexbot2FixedBaseMpc:
         reference = self.reference() if self.reference is not None else None
         if self.reference is not None and (reference is None or now >= reference.expires):
             raise ValueError('DEXBOT2_MPC_REFERENCE_EXPIRED')
+        load = self.compliance.measure(feedback, now) if self.compliance is not None else None
         if self.pending is not None:
             reply = self._read()
             if reply is None:
@@ -259,6 +262,11 @@ class Dexbot2FixedBaseMpc:
                     self.first_reference = reference
                 anchor = self.anchor if reference is self.first_reference else None
                 rows = reference.solver_rows(execution.started_at, anchor)
+                if self.compliance is not None:
+                    dx, dy, dz = self.compliance.offset(reference, feedback, load)
+                    first = int(anchor is not None)
+                    rows = rows[:first] + tuple((t, x+dx, y+dy, z+dz, *quat)
+                                                 for t, x, y, z, *quat in rows[first:])
                 values.extend((len(rows), *(value for row in rows for value in row)))
                 deadline = min(deadline, reference.expires)
             line = (' '.join(map(str, values)) + '\n').encode()
