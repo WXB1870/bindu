@@ -7,6 +7,7 @@ from std_srvs.srv import Trigger
 from trajectory_msgs.msg import MultiDOFJointTrajectory
 
 from bindu_hardware.dexbot2 import Dexbot2RtObserver
+from bindu_interfaces.srv import GripperControl
 
 from .common import seconds, spin
 from .dexbot2_real_session import Dexbot2RealSession
@@ -37,14 +38,17 @@ class Dexbot2Real(Dexbot2Node):
         self.mpc_task = self.declare_parameter('mpc_task', task, descriptor=readonly).value
         self.reference_topic = self.declare_parameter('mpc_reference_topic', '', descriptor=readonly).value
         self.mpc_reference = None
-        self.reference_after = self.mpc_selected_at = 0.
+        self.reference_after = self.mpc_selected_at = self.hand_request_after = 0.
         if self.reference_topic:
             self.create_subscription(MultiDOFJointTrajectory, self.reference_topic, self._on_mpc_reference, 1)
         if self.ocs2_bridge:
             import pinocchio  # Load native dependencies before opening a command endpoint.
         self.observer = Dexbot2RtObserver(self.device)
+        hand_release = self.declare_parameter('right_hand_release_rad', [], descriptor=ParameterDescriptor(
+            read_only=True, dynamic_typing=True)).value
         self.real_session = Dexbot2RealSession(
-            self.robot.profile, self.device, self.gains, self._send, self._drop_publisher)
+            self.robot.profile, self.device, self.gains, self._send, self._drop_publisher,
+            right_hand_release=hand_release)
         if (compliance_factory is not None or mobile) and not self.reference_topic:
             raise ValueError('DEXBOT2_REQUIRES_ONLINE_MPC_REFERENCE')
         if mobile and compliance_factory is not None:
@@ -53,6 +57,8 @@ class Dexbot2Real(Dexbot2Node):
         self.base = tracer_factory(self) if mobile else None
         self.create_service(Trigger, '~/prepare', self._prepare)
         self.create_service(Trigger, '~/release', lambda request, reply: self._select('release', reply))
+        if hand_release:
+            self.create_service(GripperControl, '~/open_right_hand', self._open_right_hand)
 
     def _on_mpc_reference(self, msg):
         if self.requested != 'mpc':
@@ -111,10 +117,35 @@ class Dexbot2Real(Dexbot2Node):
         reply.success, reply.message = True, self.reason
         return reply
 
+    def _open_right_hand(self, request, reply):
+        now, stamp = self._now(), seconds(request.stamp)
+        if ((request.operation, request.side) != ('open', 'right') or request.epoch != self.execution.epoch or
+                not 0. < request.valid_for <= .4 or not self.hand_request_after < stamp <= now or
+                now - stamp > request.valid_for):
+            reply.code = 'DEXBOT2_RIGHT_HAND_STALE_REQUEST'
+            return reply
+        base = self.base
+        try:
+            if self.requested is not None or (base is not None and (
+                    base.phase not in ('idle', 'stopped') or not base.still(base.latest(now)))):
+                raise ValueError('DEXBOT2_RIGHT_HAND_REQUIRES_IDLE_CSP_HOLD')
+            self.real_session.open_right_hand(self.observer.latest(time.monotonic()))
+        except ValueError as exc:
+            reply.code = str(exc)
+        except (OSError, RuntimeError) as exc:
+            self._abort(str(exc))
+            reply.code = str(exc)
+        else:
+            self.hand_request_after = stamp
+            reply.accepted, reply.code = True, 'DEXBOT2_RIGHT_HAND_SENT'
+        return reply
+
     def _request_source(self, mode):
-        release = mode == 'release'
-        requested = None if release or mode == 'cancel' else mode
         session = self.real_session
+        release = mode == 'release' or (mode == 'cancel' and session.hand_pending)
+        requested = None if release or mode == 'cancel' else mode
+        if requested and session.hand_pending:
+            raise ValueError('DEXBOT2_RIGHT_HAND_IN_PROGRESS')
         if requested and (session.phase not in ('holding', 'stopping', 'active') or session.requested_release):
             raise ValueError('DEXBOT2_SOURCE_REQUIRES_CSP_HOLD')
         if requested == self.requested and not release and (
@@ -125,7 +156,7 @@ class Dexbot2Real(Dexbot2Node):
             self.base.stop(now, mono)
         self.requested = requested
         self.mpc_reference = None
-        self.reference_after = self.mpc_selected_at = now
+        self.reference_after = self.mpc_selected_at = self.hand_request_after = now
         self.execution.end()
         self._clear_mpc()
         try:
@@ -135,9 +166,14 @@ class Dexbot2Real(Dexbot2Node):
             raise
         self.phase = session.phase
 
-    def _send(self, positions, arm_mode):
+    def _send(self, positions, arm_mode, hand_action):
         return super()._publish(positions, arm_mode=arm_mode,
-                                kp=self.gains if arm_mode == Dexbot2RealSession.CSP else None)
+                                kp=self.gains if arm_mode == Dexbot2RealSession.CSP else None,
+                                hand_action=hand_action)
+
+    def _drop_publisher(self):
+        super()._drop_publisher()
+        self.real_session.interrupt_hand()
 
     def _publish_target(self, reference):
         self.real_session.publish_target(reference, self.observer.sample)
@@ -200,6 +236,8 @@ class Dexbot2Real(Dexbot2Node):
         self.real_session.step(feedback, monotonic_now)
         self.phase = self.real_session.phase
         if previous != self.phase:
+            if self.phase == 'holding':
+                self.hand_request_after = now
             self.reason = {'idle': 'RT_RELEASE_CONFIRMED', 'fault': 'RT_RELEASE_ENDED_IN_FAULT',
                            'holding': 'RT_CSP_HOLD_OBSERVED'}.get(self.phase, self.reason)
         base_stopping = self.base is not None and self.base.phase == 'stopping'
@@ -211,6 +249,11 @@ class Dexbot2Real(Dexbot2Node):
 
     def _device_report(self):
         report = {'base_phase': self.base.phase} if self.base is not None else {}
+        session = self.real_session
+        if session.right_hand_release:
+            ack = self.observer.sample.right_hand if self.observer.sample is not None else None
+            report['right_hand'] = dict(action=session.hand_action, outcome=session.hand_outcome,
+                                        rt_ack=ack)
         if self.reference_topic and self.requested == 'mpc':
             report.update(mpc_selected_at=self.mpc_selected_at,
                           mpc_applied_reference=self.mpc.applied_reference if self.mpc is not None else None)

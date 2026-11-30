@@ -9,8 +9,11 @@ class Dexbot2RealSession:
     ALL_CSP = (1 << 14) - 1
     REST_NS = 200_000_000
     MAX_ARM_LEAD, MAX_BODY_DRIFT = map(math.radians, (3., 1.))
+    HAND_LOW = (0., 0., math.radians(-15.))
+    HAND_HIGH = tuple(map(math.radians, (60., 75., 15.)))
+    HAND_DONE = 4
 
-    def __init__(self, profile, device, drive_gains, send, drop):
+    def __init__(self, profile, device, drive_gains, send, drop, *, right_hand_release=()):
         self.profile, self.device, self.send, self.drop = profile, device, send, drop
         self.names = tuple(profile.groups['left_arm']) + tuple(profile.groups['right_arm'])
         self.tolerances = profile.feedback_tolerances
@@ -20,6 +23,42 @@ class Dexbot2RealSession:
         self.requested_release = False
         self.deadline = self.mark = self.stop_rt_ns = 0
         self.hold = self.last_target = None
+        if right_hand_release and (len(right_hand_release) != 15 or any(
+                not self.HAND_LOW[i % 3] <= angle <= self.HAND_HIGH[i % 3]
+                for i, angle in enumerate(right_hand_release))):
+            raise ValueError('DEXBOT2_RIGHT_HAND_RELEASE_POSE')
+        self.right_hand_release = tuple(right_hand_release)
+        self.hand_action = self.hand_mark = 0
+        self.hand_outcome = None
+
+    @property
+    def hand_pending(self):
+        return self.hand_outcome == 'sent'
+
+    def open_right_hand(self, sample):
+        if not self.right_hand_release or self.phase != 'holding' or self.hand_pending:
+            raise ValueError('DEXBOT2_RIGHT_HAND_REQUIRES_IDLE_CSP_HOLD')
+        sample = self._bound_sample(sample)
+        self._check_csp(sample)
+        if (not sample.hand_pose or sample.right_hand is None or
+                sample.right_hand[0] != self.hand_action or sample.right_hand[1] not in (0, self.HAND_DONE)):
+            raise ValueError('DEXBOT2_RIGHT_HAND_NOT_IN_STANDBY')
+        self.hand_action += 1
+        self.hand_outcome = 'sent'
+        self.hand_mark = self._write(self.hold, self.CSP)
+
+    def _observe_hand(self, sample):
+        if not self.hand_pending or not sample.acknowledges(self.hand_mark):
+            return
+        if sample.right_hand is None or sample.right_hand[0] != self.hand_action:
+            raise ValueError('DEXBOT2_RIGHT_HAND_ACTION_NOT_ACKNOWLEDGED')
+        _, phase, result = sample.right_hand
+        if phase == self.HAND_DONE:
+            self.hand_outcome = {1: 'reached', 2: 'stopped_short', 3: 'timeout'}.get(result, 'failed')
+
+    def interrupt_hand(self):
+        if self.hand_pending:
+            self.hand_outcome = 'interrupted'
 
     def _enter(self, phase, mono, *, mark=0, timeout=None):
         self.phase, self.mark = phase, mark
@@ -33,6 +72,8 @@ class Dexbot2RealSession:
         if sample.drive_csp_kp is None:
             raise ValueError('DEXBOT2_RT_CSP_FEEDBACK_REQUIRED')
         self.identity, self.requested_release, self.last_target = sample.identity, False, None
+        self.hand_action = self.hand_mark = 0
+        self.hand_outcome = None
         self._enter('waiting_local_arm', mono, timeout=60.)  # SDK local-arm wait.
 
     def request_stop(self, sample, mono, *, release=False):
@@ -59,12 +100,10 @@ class Dexbot2RealSession:
     def _capture(self, sample):
         q = dict(sample.measured)
         # Capture finite-pose hand targets with the SDK's first-frame projection.
-        low = (0., 0., math.radians(-15.))
-        high = tuple(map(math.radians, (60., 75., 15.)))
         for i, name in enumerate(self.device.mapping.hold_channels):
             original = q[name]
             axis = i % 3
-            q[name] = min(high[axis], max(low[axis], original))
+            q[name] = min(self.HAND_HIGH[axis], max(self.HAND_LOW[axis], original))
             if abs(q[name] - original) > math.radians(5.) + 1e-10:
                 raise ValueError('DEXBOT2_HAND_CAPTURE_LIMIT:' + name)
         self.device.capture(q)
@@ -75,7 +114,11 @@ class Dexbot2RealSession:
             low, high = self.profile.limits[name]
             if not low <= pos <= high:
                 raise ValueError('DEXBOT2_RT_ARM_LIMIT:' + name)
-        stamp = self.send(self.device.encode(target), mode)
+        return self._send_target(target, mode)
+
+    def _send_target(self, target, mode):
+        hand = self.right_hand_release if self.hand_action else ()
+        stamp = self.send(self.device.encode(target, right_hand=hand), mode, (0, self.hand_action))
         if mode == self.CSP:
             self.last_target = target
         return stamp
@@ -123,8 +166,7 @@ class Dexbot2RealSession:
         if not target.keys() <= sample.reference.keys():
             raise ValueError('DEXBOT2_RT_WAIST_REFERENCE_LOST')
         self._check_lead(target, sample, 'DEXBOT2_RT_TARGET_LEAD')
-        self.send(self.device.encode(target), self.CSP)
-        self.last_target = target
+        self._send_target(target, self.CSP)
 
     def step(self, sample, mono):
         phase = self.phase
@@ -178,6 +220,7 @@ class Dexbot2RealSession:
             return
 
         self._check_csp(sample)
+        self._observe_hand(sample)
         if phase == 'active':
             return
         if phase == 'stopping' and sample.acknowledges(self.mark) and self._rest(sample, self.hold):

@@ -64,14 +64,15 @@ class Dexbot2Device:
         self.context = None
         self.mapping.invalidate()
 
-    def encode(self, targets):
+    def encode(self, targets, *, right_hand=()):
         if targets.keys() not in (self.arm_names, self.arm_names | self.waist_names):
             raise ValueError('DEXBOT2_WIRE_JOINT_LAYOUT')
         if self.context is None:
             raise ValueError('DEXBOT2_WIRE_NOT_CAPTURED')
         positions = dict(self.context)
         positions.update(targets)
-        return self.mapping.encode(positions)
+        wire = self.mapping.encode(positions)
+        return (*wire[:-15], *right_hand) if right_hand else wire
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,7 @@ class Dexbot2RtFeedback:
     drive_csp_kp: tuple[float, ...] | None
     status: Dexbot2Status
     hand_pose: bool
+    right_hand: tuple[int, int, int] | None
     measured: dict | None
     positions: dict | None
     reference: dict | None
@@ -156,10 +158,12 @@ class Dexbot2RtObserver:
                 drive_csp_kp = tuple(map(float, fields['drive_csp_kp'].split(',')))
                 if len(drive_csp_kp) != 14 or not all(0 <= kp <= 300 for kp in drive_csp_kp):
                     raise ValueError('DEXBOT2_RT_CSP_GAIN_INVALID')
+        right_hand = (tuple(int(fields['hand_r_' + key]) for key in ('action', 'phase', 'result'))
+                      if 'hand_r_action' in fields else None)
         self.sample = Dexbot2RtFeedback(bridge_ns * 1e-9, (bridge_ns - rt_age_ns) * 1e-9,
                                        rt_ns, identity, upstream_stamp_ns,
                                        csp_mask, drive_csp_kp, status, fields['hand_pose'] == '1',
-                                       measured, positions, reference)
+                                       right_hand, measured, positions, reference)
         self.received_at = mono
 
     def latest(self, mono):

@@ -501,6 +501,16 @@ CONDA_PREFIX=/home/mobilebot/miniconda3/envs/mujoco \
 | `cancel` | 结束控制源，保留有反馈的 CSP 保持。 |
 | `release` | 若正在控制，先保持并观察停稳。随后撤掉发布端点，等待 S600 的 Disarmed 回执。下一轮仍由现场接管。 |
 
+配置 `right_hand_release_rad` 后，任务可通过 `~/open_right_hand` 提交有限右手松开动作。
+配置填写经现场确认的 15 路设备弧度位置，按拇、食、中、无名、小指排列，每指为末节俯仰、关节俯仰、偏航。
+服务复用 `bindu_interfaces/srv/GripperControl`。在 CSP 保持且无选中源时，发送 `operation="open"`、
+`side="right"`、当前 `~/state` 的 `epoch`、请求时刻 `stamp` 和最长 0.4 秒 `valid_for`。
+有 Tracer 时还需完成上一轮停车确认并有新鲜静止反馈。
+
+服务成功表示 Orin 已发送。`~/state.right_hand` 记录动作号、结果和 RT 的 `[动作号, 阶段, 结果]`。
+任务以 `outcome="reached"` 确认 RT 到位并回到待机，再推进到撤离。动作执行中切换控制源会被拒绝。
+此时调用 `cancel` 或 `release` 释放整条 S600 RT 会话，由 RT 完成设备侧退出。新会话由现场重新接管。
+
 源、反馈或驱动模式失效时撤掉发布端点。S600 按选定 RT 参数执行断流动作，故障后须重新启动 Orin 入口。
 控制服务支持 ROS 命名空间，同一台 S600 的设备话题仍由一个执行出口独占。
 软件报告的 CSP 保持、RT 释放回执和现场确认的物理停稳分别记录。

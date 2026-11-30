@@ -110,7 +110,7 @@ class Dexbot2Node(Node):
     def _publish_target(self, reference):
         self._publish(self.device.encode(reference))
 
-    def _publish(self, positions, *, arm_mode=0, kp=None):
+    def _publish(self, positions, *, arm_mode=0, kp=None, hand_action=(0, 0)):
         if self.count_publishers(self.command_topic) != 1 or self.command_pub.get_subscription_count() == 0:
             raise RuntimeError('DEXBOT2_COMMAND_GRAPH_CHANGED')
         now_ns = self.get_clock().now().nanoseconds
@@ -123,7 +123,7 @@ class Dexbot2Node(Node):
         msg.arm_mode = arm_mode
         msg.arm_kp = [0.] * 14 if kp is None else kp
         msg.arm_kd = [0.] * 14
-        msg.hand_action = [0, 0]
+        msg.hand_action = list(hand_action)
         self.command_pub.publish(msg)
         self.last_stamp_ns = now_ns
         self.sent_count += 1

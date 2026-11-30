@@ -21,6 +21,7 @@ from std_srvs.srv import Trigger
 from trajectory_msgs.msg import MultiDOFJointTrajectory, MultiDOFJointTrajectoryPoint
 
 from bindu_interfaces.msg import VRInput
+from bindu_interfaces.srv import GripperControl
 from soem_shm_control.msg import RobotCommand
 
 
@@ -32,6 +33,7 @@ class Probe(Node):
         self.state, self.packets, self.positions = {}, [], []
         self.mode_seen = []
         self.first_csp = None
+        self.hand_packets = []
         self.pdo = []
         self.online_reference = online_reference or compliance or tracer
         self.tracer = tracer
@@ -71,6 +73,7 @@ class Probe(Node):
 
     def on_command(self, msg):
         self.packets.append((msg.arm_mode, list(msg.position)))
+        self.hand_packets.append((list(msg.hand_action), list(msg.position[33:])))
         if self.first_csp is None and msg.arm_mode == RobotCommand.DRIVE_CSP:
             self.first_csp = time.monotonic()
 
@@ -144,6 +147,70 @@ class Probe(Node):
         result = future.result()
         assert result.success == success, (name, result.message)
         self.destroy_client(client)
+
+    def open_right_hand(self, *, epoch=None, stamp=None):
+        client = self.create_client(GripperControl, '/dexbot2_real/open_right_hand')
+        assert client.wait_for_service(timeout_sec=3.)
+        request = GripperControl.Request(
+            operation='open', side='right', epoch=self.state['epoch'] if epoch is None else epoch,
+            stamp=self.get_clock().now().to_msg() if stamp is None else stamp, valid_for=.4)
+        future = client.call_async(request)
+        self.until(future.done, 3., 'right hand request')
+        self.destroy_client(client)
+        return future.result()
+
+    def run_right_hand_release(self, fixture_pid):
+        self.until(lambda: self.at('idle') and self.state.get('rt_state') == 1, 5., 'bridge ready')
+        self.prepare_and_arm(fixture_pid)
+        source = 'mpc' if self.tracer else 'teleop'
+        self.request(source)
+        if self.tracer:
+            self.reference = self.measured_reference()
+        self.until(lambda: self.at('active', source, 1), 10., 'source owns exit')
+        assert not self.open_right_hand().accepted
+        if self.tracer:
+            self.until(lambda: any(abs(v) > .001 or abs(w) > .001 for _, v, w in self.base_commands),
+                       4., 'Tracer moved before release')
+            self.can_feedback = False
+        old_stamp = self.get_clock().now().to_msg()
+        self.request('cancel')
+        self.until(lambda: self.at('holding') and self.state['requested'] is None, 4., 'hold before opening')
+        assert not self.open_right_hand(epoch=0).accepted
+        assert self.open_right_hand(stamp=old_stamp).code == 'DEXBOT2_RIGHT_HAND_STALE_REQUEST'
+        if self.tracer:
+            assert self.state['base_phase'] == 'stopping'
+            assert self.open_right_hand().code == 'DEXBOT2_RIGHT_HAND_REQUIRES_IDLE_CSP_HOLD'
+            self.can_feedback = True
+            self.until(lambda: self.state['base_phase'] == 'stopped', 3., 'Tracer stop confirmed')
+        assert self.open_right_hand().accepted
+        self.request('teleop', success=False)
+        self.until(lambda: self.state['right_hand']['rt_ack'] == [1, 3, 1], 5., 'hand stopping, standby pending')
+        assert self.state['right_hand']['outcome'] == 'sent'
+        self.until(lambda: self.state['right_hand']['outcome'] == 'reached', 2., 'hand reached in standby')
+        assert self.state['right_hand']['rt_ack'] == [1, 4, 1]
+        assert self.count_publishers(self.topic) == 1
+        latched = [q for action, q in self.hand_packets if action == [0, 1]]
+        assert latched and all(q == [.1, .13, -.02] * 5 for q in latched)
+
+        self.request('teleop')
+        self.until(lambda: self.at('active', 'teleop', 2), 5., 'source resumes after standby')
+        assert self.hand_packets[-1] == ([0, 1], [.1, .13, -.02] * 5)
+        self.request('cancel')
+        self.until(lambda: self.at('holding') and self.state['requested'] is None, 4., 'hold before next action')
+        assert self.open_right_hand().accepted
+        self.until(lambda: self.state['right_hand']['rt_ack'] == [2, 2, 0], 3., 'second action in flight')
+        self.request('cancel')
+        self.until(lambda: self.at('idle') and self.state['reason'] == 'RT_RELEASE_CONFIRMED' and
+                   not self.count_publishers(self.topic), 4., 'cancel released RT stream')
+        assert self.state['right_hand']['outcome'] == 'interrupted'
+        before = len(self.hand_packets)
+        self.prepare_and_arm(fixture_pid)
+        assert len(self.hand_packets) > before
+        assert all(action == [0, 0] for action, _ in self.hand_packets[before:])
+        assert self.state['right_hand']['outcome'] is None
+        self.request('release')
+        self.until(lambda: self.at('idle') and not self.count_publishers(self.topic), 4., 'new stream released')
+        print('PASS right hand: terminal standby, cancellation, and no replay across RT sessions', flush=True)
 
     def at(self, phase, name=None, epoch=None):
         return (self.state.get('phase') == phase and
@@ -340,6 +407,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fixture-pid', required=True, type=int)
     parser.add_argument('--right-arm-pdo', action='store_true')
+    parser.add_argument('--right-hand-release', action='store_true')
     parser.add_argument('--online-reference', action='store_true')
     parser.add_argument('--compliance', action='store_true')
     parser.add_argument('--tracer', action='store_true')
@@ -353,7 +421,10 @@ def main():
     probe = Probe(right_arm_pdo=args.right_arm_pdo, online_reference=args.online_reference,
                   compliance=args.compliance, tracer=args.tracer or args.waist, waist=args.waist)
     try:
-        probe.run(args.fixture_pid)
+        if args.right_hand_release:
+            probe.run_right_hand_release(args.fixture_pid)
+        else:
+            probe.run(args.fixture_pid)
         if args.right_arm_pdo:
             probe.check_right_arm_pdo(args.fixture_pid)
     finally:
