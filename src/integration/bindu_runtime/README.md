@@ -541,6 +541,23 @@ Orin 在换源后的 CSP 保持中等待新参考，用实测腕位姿建立初�
 日志见 `116:/tmp/dexbot2-orin-sim.MjSRAg/online-reference.PnddzY/` 的
 `real-protocol.9h9XaQ/graph.log` 和 `real-protocol.8GFVKm/graph.log`。
 
+#### Dexbot-2 固定底盘 π0.5 名义参考
+
+论文项目的 `仿真闭环/系统联调/s600_pi_reference.py` 在 Orin 上读取前视 RGB 和 S600 关节快照，
+向 P1 OpenPI 服务发送观测，将柜门系的 10 帧右腕增量转换为 `mpc/reference`。安装 OpenPI
+客户端的 `msgpack_numpy`、支持同步接口的 `websockets` 和 Pillow，沿用 Bindu 的 Pinocchio 环境。
+启动时填写下列 ROS 参数。
+
+- `front_rgb_topic` 使用带采集时间戳的 `sensor_msgs/Image`。相机、Orin 与 S600 使用同一时间基准。
+- `policy_url` 与 `policy_checkpoint` 指向已预热的 P1 服务及服务元数据中的检查点路径。
+- `pi_calibration` 指向现场 JSON，填写 `reference_frame` 为 `dipan_link`、
+  `reference_from_cabinet_xyzw`、`wrist_from_tcp_xyzw` 以及弧度制 `drive_from_cad_yaw_rad`。
+  两组位姿均为 xyz 加 XYZW 四元数。
+
+执行状态中的 `mpc_applied_reference` 提供 Orin 首次发布该参考对应关节命令的时间。上游用该回报
+延续已应用的名义轨迹。RT 接纳仍通过 `accepted` 和 `upstream_sample` 判断。每个轨迹的最后时间是
+图像采集后一秒，推理延迟会消耗这段时限。换源和断流沿用上述在线参考语义。
+
 #### Dexbot-2 右臂 PDO 遥测
 
 右臂采样使用 S600 控制包 `e0a990a`。从该版本增量构建本机选定的 CSP RT 与关节桥，并在

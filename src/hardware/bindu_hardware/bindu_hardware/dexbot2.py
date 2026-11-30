@@ -77,6 +77,7 @@ class Dexbot2Device:
 @dataclass(frozen=True)
 class Dexbot2RtFeedback:
     stamp: float
+    measured_at: float
     rt_ns: int
     identity: tuple
     upstream_stamp_ns: int
@@ -155,7 +156,8 @@ class Dexbot2RtObserver:
                 drive_csp_kp = tuple(map(float, fields['drive_csp_kp'].split(',')))
                 if len(drive_csp_kp) != 14 or not all(0 <= kp <= 300 for kp in drive_csp_kp):
                     raise ValueError('DEXBOT2_RT_CSP_GAIN_INVALID')
-        self.sample = Dexbot2RtFeedback(bridge_ns * 1e-9, rt_ns, identity, upstream_stamp_ns,
+        self.sample = Dexbot2RtFeedback(bridge_ns * 1e-9, (bridge_ns - rt_age_ns) * 1e-9,
+                                       rt_ns, identity, upstream_stamp_ns,
                                        csp_mask, drive_csp_kp, status, fields['hand_pose'] == '1',
                                        measured, positions, reference)
         self.received_at = mono

@@ -37,7 +37,7 @@ class Dexbot2Real(Dexbot2Node):
         self.mpc_task = self.declare_parameter('mpc_task', task, descriptor=readonly).value
         self.reference_topic = self.declare_parameter('mpc_reference_topic', '', descriptor=readonly).value
         self.mpc_reference = None
-        self.reference_after = 0.
+        self.reference_after = self.mpc_selected_at = 0.
         if self.reference_topic:
             self.create_subscription(MultiDOFJointTrajectory, self.reference_topic, self._on_mpc_reference, 1)
         if self.ocs2_bridge:
@@ -124,7 +124,8 @@ class Dexbot2Real(Dexbot2Node):
         if self.base is not None:
             self.base.stop(now, mono)
         self.requested = requested
-        self.mpc_reference, self.reference_after = None, now
+        self.mpc_reference = None
+        self.reference_after = self.mpc_selected_at = now
         self.execution.end()
         self._clear_mpc()
         try:
@@ -209,7 +210,11 @@ class Dexbot2Real(Dexbot2Node):
             self._advance_source(feedback, now, monotonic_now)
 
     def _device_report(self):
-        return {'base_phase': self.base.phase} if self.base is not None else {}
+        report = {'base_phase': self.base.phase} if self.base is not None else {}
+        if self.reference_topic and self.requested == 'mpc':
+            report.update(mpc_selected_at=self.mpc_selected_at,
+                          mpc_applied_reference=self.mpc.applied_reference if self.mpc is not None else None)
+        return report
 
     def destroy_node(self):
         if self.base is not None:

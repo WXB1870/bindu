@@ -139,6 +139,7 @@ class Dexbot2Mpc:
         self.compliance = compliance
         self.anchor = anchor
         self.first_reference = None
+        self.applied_reference = None
         self.command_joints = tuple(command_joints)
         self.solve_joints = frozenset(command_joints) | ({'xiaotui_joint'} if coupled_calf else set())
         self.model_joints = frozenset(model_joints)
@@ -275,10 +276,13 @@ class Dexbot2Mpc:
                 raise ValueError('DEXBOT2_MPC_NONFINITE')
             if any(abs(speeds[name]) > 1e-8 for name in set(speeds) - self.solve_joints):
                 raise ValueError('DEXBOT2_MPC_BODY_MOVEMENT')
-            observed, deadline = self.pending
+            observed, deadline, ref_stamp = self.pending
             self.pending = None
-            execution.submit_mpc(execution.session, {name: speeds[name] for name in self.command_joints},
-                                 observed, deadline, now, monotonic_now, base_velocity=velocity)
+            accepted = execution.submit_mpc(execution.session, {name: speeds[name] for name in self.command_joints},
+                                            observed, deadline, now, monotonic_now, base_velocity=velocity)
+            if accepted and ref_stamp is not None and (self.applied_reference is None or
+                                                        self.applied_reference[0] != ref_stamp):
+                self.applied_reference = ref_stamp, now
 
         if feedback.stamp > max(execution.started_at, self.last_requested):
             tolerance = execution.profile.feedback_tolerances['joint_position']
@@ -307,7 +311,7 @@ class Dexbot2Mpc:
             line = (' '.join(map(str, values)) + '\n').encode()
             if os.write(self.process.stdin.fileno(), line) != len(line):
                 raise OSError('DEXBOT2_MPC_PARTIAL_REQUEST')
-            self.pending = feedback.stamp, deadline
+            self.pending = feedback.stamp, deadline, reference.stamp if reference is not None else None
             self.last_requested = feedback.stamp
 
     def close(self):
