@@ -27,10 +27,10 @@ class Dexbot2Execution:
         self.started_at = self.last_observed = 0.
         self.last_progress = 0.
 
-    def begin(self, mode, feedback, now, monotonic_now):
+    def begin(self, mode, feedback, now, monotonic_now, *, joints=None):
         if self.session is not None or mode not in ('teleop', 'mpc'):
             raise ValueError('DEXBOT2_BEGIN_STATE')
-        self.reference = {name: feedback.positions[name] for name in self.arm_names}
+        self.reference = {name: feedback.positions[name] for name in (self.arm_names if joints is None else joints)}
         self.started_at = self.last_observed = now
         self.last_progress = monotonic_now
         self.epoch += 1

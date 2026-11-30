@@ -30,12 +30,13 @@ class Dexbot2Feedback:
 
 
 class Dexbot2Device:
-    """Capture all device channels once per session; only arm targets are writable."""
+    """Capture held channels and encode arm or arm-and-waist targets."""
 
-    def __init__(self, mapping_config, arm_names):
+    def __init__(self, mapping_config, arm_names, waist_names=()):
         self.gate = SoemFeedbackGate(mapping_config)
         self.mapping = self.gate.mapping
         self.arm_names = frozenset(arm_names)
+        self.waist_names = frozenset(waist_names)
         self.context = None
 
     def snapshot(self, now):
@@ -63,13 +64,13 @@ class Dexbot2Device:
         self.context = None
         self.mapping.invalidate()
 
-    def encode(self, arm_positions):
-        if arm_positions.keys() != self.arm_names:
-            raise ValueError('DEXBOT2_WIRE_ARM_LAYOUT')
+    def encode(self, targets):
+        if targets.keys() not in (self.arm_names, self.arm_names | self.waist_names):
+            raise ValueError('DEXBOT2_WIRE_JOINT_LAYOUT')
         if self.context is None:
             raise ValueError('DEXBOT2_WIRE_NOT_CAPTURED')
         positions = dict(self.context)
-        positions.update(arm_positions)
+        positions.update(targets)
         return self.mapping.encode(positions)
 
 
@@ -105,6 +106,10 @@ class Dexbot2RtObserver:
         self.arm_layout = {name: (arm_channels.index(channel), scale, offset)
                            for name, (channel, scale, offset) in device.mapping.transforms.items()
                            if name in device.arm_names}
+        body_channels = device.mapping.channels[14:18]
+        self.waist_layout = {name: (body_channels.index(channel), scale, offset)
+                             for name, (channel, scale, offset) in device.mapping.transforms.items()
+                             if name in device.waist_names}
 
     def observe(self, report, wall_ns, mono):
         self.device.gate.observe_status(report, mono)
@@ -140,6 +145,11 @@ class Dexbot2RtObserver:
             reference = {n: (r[i]-offset)/scale for n, (i, scale, offset) in self.arm_layout.items()}
             if not all(math.isfinite(v) for v in reference.values()):
                 raise ValueError('DEXBOT2_RT_REFERENCE_INVALID')
+            if 'body_reference' in fields:
+                body = tuple(map(float, fields['body_reference'].split(',')))
+                if len(body) == 4:
+                    reference.update({n: (body[i]-offset)/scale for n, (i, scale, offset) in self.waist_layout.items()
+                                      if math.isfinite(body[i])})
             csp_mask = int(fields['arm_csp_mask'])
             if 'drive_csp_kp' in fields:
                 drive_csp_kp = tuple(map(float, fields['drive_csp_kp'].split(',')))

@@ -32,7 +32,8 @@ class Dexbot2Node(Node):
         robot_config = self.declare_parameter('robot_config', str(default_robot),
                                               descriptor=ParameterDescriptor(read_only=True)).value
         self.robot = RobotSetup.load(robot_config)
-        self.device = Dexbot2Device(json.loads(self.robot.position_mapping.read_text()), self.robot.active_joints)
+        self.device = Dexbot2Device(json.loads(self.robot.position_mapping.read_text()),
+                                    self.robot.active_joints, self.robot.profile.groups.get('waist', ()))
         self.execution = Dexbot2Execution(self.robot.profile, self._publish_target, publish_mobile=publish_mobile)
         namespace = '/robot' if runtime_mode == 'real' else '/dexbot2_sim'
         self.command_topic = namespace + '/joint_position_command'
@@ -94,7 +95,8 @@ class Dexbot2Node(Node):
         return self.mpc.ready()
 
     def _begin_source(self, feedback, now, monotonic_now):
-        self.execution.begin(self.requested, feedback, now, monotonic_now)
+        joints = self.mpc.command_joints if self.requested == 'mpc' else self.execution.arm_names
+        self.execution.begin(self.requested, feedback, now, monotonic_now, joints=joints)
         if self.requested == 'teleop':
             self.teleop.reset()
         self.phase, self.reason = 'active', ''

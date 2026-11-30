@@ -41,7 +41,7 @@ class Dexbot2RealSession:
             return
         if self.phase == 'active':
             self._check_csp(self._bound_sample(sample))
-            self.hold = sample.reference
+            self.hold = {name: sample.reference[name] for name in self.last_target}
             self._enter('stopping', mono)
         else:
             self._release(sample, mono)
@@ -88,7 +88,8 @@ class Dexbot2RealSession:
                                       for n, t in target.items()):
             self.history.clear()
             return False
-        self.history.append((sample.rt_ns, tuple(sample.positions[n] for n in self.names)))
+        names = self.names if target is None else target
+        self.history.append((sample.rt_ns, tuple(sample.positions[n] for n in names)))
         while len(self.history) > 1 and sample.rt_ns - self.history[1][0] >= self.REST_NS:
             self.history.popleft()
         elapsed = sample.rt_ns - self.history[0][0]
@@ -104,16 +105,24 @@ class Dexbot2RealSession:
                 sample.csp_mask != self.ALL_CSP or sample.drive_csp_kp != self.drive_gains or
                 not status.write_enable):
             raise ValueError('DEXBOT2_RT_CSP_LOST')
-        if self.last_target and any(abs(t - sample.positions[n]) > self.MAX_ARM_LEAD
-                                    for n, t in self.last_target.items()):
-            raise ValueError('DEXBOT2_RT_TRACKING_ERROR')
-        for name in self.device.context.keys() - self.device.arm_names:
+        if self.last_target:
+            if not self.last_target.keys() <= sample.reference.keys():
+                raise ValueError('DEXBOT2_RT_WAIST_REFERENCE_LOST')
+            self._check_lead(self.last_target, sample, 'DEXBOT2_RT_TRACKING_ERROR')
+        for name in self.device.context.keys() - self.last_target.keys():
             if abs(sample.positions[name] - self.device.context[name]) > self.MAX_BODY_DRIFT:
                 raise ValueError('DEXBOT2_RT_BODY_DRIFT:' + name)
 
+    def _check_lead(self, target, sample, code):
+        for name, position in target.items():
+            limit = self.MAX_ARM_LEAD if name in self.device.arm_names else self.MAX_BODY_DRIFT
+            if abs(position - sample.positions[name]) > limit:
+                raise ValueError(code)
+
     def publish_target(self, target, sample):
-        if any(abs(t - sample.positions[n]) > self.MAX_ARM_LEAD for n, t in target.items()):
-            raise ValueError('DEXBOT2_RT_TARGET_LEAD')
+        if not target.keys() <= sample.reference.keys():
+            raise ValueError('DEXBOT2_RT_WAIST_REFERENCE_LOST')
+        self._check_lead(target, sample, 'DEXBOT2_RT_TARGET_LEAD')
         self.send(self.device.encode(target), self.CSP)
         self.last_target = target
 
@@ -175,6 +184,8 @@ class Dexbot2RealSession:
             if self.requested_release:
                 self._release(sample, mono)
                 return
+            for name in self.device.waist_names & self.hold.keys():
+                self.device.context[name] = self.hold.pop(name)
             self.phase = 'holding'
         stamp = self._write(self.hold, self.CSP)
         if phase == 'stopping' and not self.mark:

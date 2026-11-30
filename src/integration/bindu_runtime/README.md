@@ -464,8 +464,10 @@ S600 需要同时重建关节桥和现场所选的 CSP RT 目标。回执用现�
 
 ```bash
 s600_package='工控机_控制/src/ros2_shm_control'
-git diff --relative="$s600_package" efc5b20^ faaa424 -- \
-  "$s600_package/ros2_shm_bridge.cpp" "$s600_package/ipc_protocol.hpp" \
+git diff --relative="$s600_package" efc5b20^ 7851797 -- \
+  "$s600_package/CMakeLists.txt" "$s600_package/ros2_shm_bridge.cpp" \
+  "$s600_package/ipc_protocol.hpp" "$s600_package/ipc_mapping.hpp" \
+  "$s600_package/right_arm_pdo.hpp" "$s600_package/msg/RightArmPdo.msg" \
   "$s600_package/robot_rt_shm.cpp" "$s600_package/rt_shm_adapter.inc" > /tmp/dexbot2-s600.patch
 ```
 
@@ -573,8 +575,12 @@ Tracer 里程计放在 `tracer_odom_frame`，默认 `odom`。在线轨迹的 `jo
 只有移动 MPC 会话持有底盘发布端点。正常换源时先发零速，随后等待 S600 位置保持回执与 Tracer
 新 CAN 速度样本的停稳窗口，再开启新源。状态字段 `base_phase` 表示底盘停止确认。
 丢失有效 CAN 反馈时发零速并撤掉底盘发布端点，同时停止上身指令。
-上身仍使用原 `RobotCommand`。本配方驱动差速底盘与 14 个臂轴，腰部和颈部由实测位置建立保持参考。
-固定底盘估计器的配置用于固定底盘顺应。
+上身仍使用原 `RobotCommand`。默认移动配方保持实测腰颈构型。配置 `tracer_waist_enabled:=true`
+选择 `mpc_tracer_waist.info`，开放 `datui_joint` 和 `qugan_joint`。S600 关节桥 `7851797`
+在原 RT 快照中增加 `body_reference`，供 Orin 从 RT 实际位置参考建立腰腿停点。
+被动小腿只参与模型，耦合关系沿用 `xiaotui_joint = -0.5 * datui_joint`，
+现场需核对关系、零位和两路 TiHu 的跟随方向。
+换回遥操作时采用该轮已确认的腰腿保持点，颈部继续保持。固定底盘估计器配置仍用于固定底盘顺应。
 
 松灵 Humble 源码在收到 Twist 时写一帧命令，并以当前 ROS 时间发布来自 SDK 的缓存里程计。
 CAN 接收端超时由底盘固件处理。厂商手册给出 500 ms，现场要核对在用 SDK、固件和断流后的实际行为。
@@ -584,6 +590,10 @@ CAN 接收端超时由底盘固件处理。厂商手册给出 500 ms，现场要
 116 用实际 OCS2、软件 S600 和模拟 CAN 运动帧验证联动、切换与断流。断流算例继续发布 ROS 里程计，
 底盘结果为 `unconfirmed`。Humble x86 容器确认安装了所需 Python 模块和 MPC 任务。
 记录位于 `116:/tmp/dexbot2-orin-sim.MjSRAg/tracer.dBtlVp/`。
+
+启用腰腿后，116 的同一类回归确认两个腰腿轴随 MPC 移动，随后从 RT 的停点换回遥操作，关节命令仍为 48 路。
+另用上一版关节桥复测固定底盘路径，并在 Humble x86 构建当前关节桥和安装腰腿任务。
+记录位于 `116:/tmp/dexbot2-orin-sim.MjSRAg/waist.ESbuDW/`。
 
 ### 8.3.1 按需装配与现场转接
 

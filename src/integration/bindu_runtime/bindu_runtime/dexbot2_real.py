@@ -28,7 +28,11 @@ class Dexbot2Real(Dexbot2Node):
             'right_wrist_displacement_m', [0., 0., 0.], descriptor=readonly).value
         self.ocs2_bridge = self.declare_parameter('ocs2_bridge', '', descriptor=readonly).value
         mobile = self.declare_parameter('tracer_enabled', False, descriptor=readonly).value
-        task_file = 'mpc_tracer.info' if mobile else 'mpc_fixed_base_sim.info'
+        self.waist_enabled = self.declare_parameter('tracer_waist_enabled', False, descriptor=readonly).value
+        if self.waist_enabled and not mobile:
+            raise ValueError('DEXBOT2_WAIST_MPC_REQUIRES_TRACER')
+        task_file = 'mpc_tracer_waist.info' if self.waist_enabled else (
+            'mpc_tracer.info' if mobile else 'mpc_fixed_base_sim.info')
         task = str(self.robot.path.parent / task_file)
         self.mpc_task = self.declare_parameter('mpc_task', task, descriptor=readonly).value
         self.reference_topic = self.declare_parameter('mpc_reference_topic', '', descriptor=readonly).value
@@ -155,6 +159,9 @@ class Dexbot2Real(Dexbot2Node):
     def _ready(self, now, feedback):
         base = None
         if self.base is not None and self.requested == 'mpc':
+            if self.waist_enabled and not self.device.waist_names <= feedback.reference.keys():
+                self.reason = 'DEXBOT2_RT_WAIST_REFERENCE_REQUIRED'
+                return False
             base = self.base.latest(now)
             if not self.base.still(base):
                 return False
@@ -181,7 +188,7 @@ class Dexbot2Real(Dexbot2Node):
         reference = (lambda: self.mpc_reference) if self.reference_topic else None
         return Dexbot2Mpc.from_measured(
             self.ocs2_bridge, self.mpc_task, self.robot, feedback.positions, self.displacement,
-            reference=reference, compliance=self.compliance, tracer=self.base, base=base)
+            reference=reference, compliance=self.compliance, tracer=self.base, base=base, waist=self.waist_enabled)
 
     def _advance(self, feedback, now, monotonic_now):
         if self.base is not None:

@@ -129,8 +129,8 @@ class Dexbot2MpcReference:
 class Dexbot2Mpc:
     """One outstanding OCS2 solve using measured q and a Cartesian horizon."""
 
-    def __init__(self, command, arm_names, model_joints, *, context=None, reference=None, anchor=None,
-                 compliance=None, tracer=None):
+    def __init__(self, command, command_joints, model_joints, *, context=None, reference=None, anchor=None,
+                 compliance=None, tracer=None, coupled_calf=False):
         self.tracer = tracer
         mode = 'fixed-arm' if tracer is None else 'diffdrive'
         if len(command) != 8 or command[5] != mode:
@@ -139,11 +139,16 @@ class Dexbot2Mpc:
         self.compliance = compliance
         self.anchor = anchor
         self.first_reference = None
-        self.arm_names = frozenset(arm_names)
+        self.command_joints = tuple(command_joints)
+        self.solve_joints = frozenset(command_joints) | ({'xiaotui_joint'} if coupled_calf else set())
         self.model_joints = frozenset(model_joints)
-        self.context = dict.fromkeys(self.model_joints - self.arm_names, 0.) if context is None else context
+        self.context = dict.fromkeys(self.model_joints - self.solve_joints, 0.) if context is None else context
         self.workdir = None
-        args = [*command, '--reference-updates'] if reference is not None else command
+        args = list(command)
+        if coupled_calf:
+            args.extend(('--velocity-coupling', 'datui_joint', 'xiaotui_joint', '-.5'))
+        if reference is not None:
+            args.append('--reference-updates')
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         os.set_blocking(self.process.stdin.fileno(), False)
         os.set_blocking(self.process.stdout.fileno(), False)
@@ -154,13 +159,18 @@ class Dexbot2Mpc:
 
     @classmethod
     def from_measured(cls, bridge, task, robot, measured, displacement, *, reference=None, compliance=None,
-                      tracer=None, base=None):
+                      tracer=None, base=None, waist=False):
         import numpy as np
         import pinocchio as pin
 
         if len(displacement) != 3 or not all(math.isfinite(value) for value in displacement):
             raise ValueError('DEXBOT2_MPC_WRIST_DISPLACEMENT')
-        context = {name: measured[name] for name in robot.context_joints}
+        joints = tuple(robot.active_joints)
+        passive = ()
+        if waist:
+            joints += tuple(robot.profile.groups['waist'])
+            passive = ('xiaotui_joint',)
+        context = {name: measured[name] for name in robot.context_joints if name not in joints + passive}
         tree = ET.parse(robot.urdf)
         for joint in tree.getroot().findall('joint'):
             name = joint.get('name')
@@ -172,8 +182,7 @@ class Dexbot2Mpc:
             rotation = pin.rpy.rpyToMatrix(rotations) @ pin.exp3(axis * context[name] / np.linalg.norm(axis))
             origin.set('rpy', ' '.join(map(str, pin.rpy.matrixToRpy(rotation))))
 
-        # The OCS2 task removes the five context joints at their model zero.
-        # Fold their measured rotations into the joint origins for this session.
+        # Fold the measured rotations of joints removed by the task into their origins.
         model = pin.buildModelFromUrdf(str(robot.urdf))
         q = np.zeros(model.nq)
         for name, position in measured.items():
@@ -206,8 +215,9 @@ class Dexbot2Mpc:
                 ' '.join(map(str, [t, *xyz, *quaternion])) + '\n' for t, xyz in rows))
             args = [bridge, task, str(path/'captured.urdf'), str(path/'codegen'),
                     str(path/'reference.txt'), mode, str(track), str(speed)]
-            source = cls(args, robot.active_joints, robot.active_joints, context=context,
-                         reference=reference, anchor=(*pose.translation, *quaternion), compliance=compliance, tracer=tracer)
+            source = cls(args, joints, joints + passive, context=context, reference=reference,
+                         anchor=(*pose.translation, *quaternion), compliance=compliance, tracer=tracer,
+                         coupled_calf=waist)
         except BaseException:
             directory.cleanup()
             raise
@@ -237,7 +247,7 @@ class Dexbot2Mpc:
             return False
         names = reply[1:]
         if (reply[0:1] != ['ready'] or len(set(names)) != len(names) or
-                not self.arm_names <= set(names) <= self.model_joints):
+                not self.solve_joints <= set(names) <= self.model_joints):
             raise RuntimeError('DEXBOT2_MPC_JOINT_ORDER')
         self.names = tuple(names)
         return True
@@ -263,11 +273,11 @@ class Dexbot2Mpc:
             speeds = dict(zip(self.names, map(float, reply[joint_start:])))
             if any(not math.isfinite(value) for value in speeds.values()):
                 raise ValueError('DEXBOT2_MPC_NONFINITE')
-            if any(abs(speeds[name]) > 1e-8 for name in set(speeds) - self.arm_names):
+            if any(abs(speeds[name]) > 1e-8 for name in set(speeds) - self.solve_joints):
                 raise ValueError('DEXBOT2_MPC_BODY_MOVEMENT')
             observed, deadline = self.pending
             self.pending = None
-            execution.submit_mpc(execution.session, {name: speeds[name] for name in execution.arm_names},
+            execution.submit_mpc(execution.session, {name: speeds[name] for name in self.command_joints},
                                  observed, deadline, now, monotonic_now, base_velocity=velocity)
 
         if feedback.stamp > max(execution.started_at, self.last_requested):

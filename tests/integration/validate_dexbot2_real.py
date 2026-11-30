@@ -27,7 +27,7 @@ from soem_shm_control.msg import RobotCommand
 class Probe(Node):
     topic = '/robot/joint_position_command'
 
-    def __init__(self, right_arm_pdo=False, online_reference=False, compliance=False, tracer=False):
+    def __init__(self, right_arm_pdo=False, online_reference=False, compliance=False, tracer=False, waist=False):
         super().__init__('dexbot2_csp_graph_probe')
         self.state, self.packets, self.positions = {}, [], []
         self.mode_seen = []
@@ -35,6 +35,7 @@ class Probe(Node):
         self.pdo = []
         self.online_reference = online_reference or compliance or tracer
         self.tracer = tracer
+        self.waist = waist
         if tracer:
             self.odom_pub = self.create_publisher(Odometry, '/odom', 5)
             self.create_subscription(Twist, '/cmd_vel', self.on_base_command, 5)
@@ -244,13 +245,18 @@ class Probe(Node):
             self.until(lambda: len(self.positions) > before+15, 2., 'old online reference ignored')
             assert self.at('holding', 'mpc', 1) and self.state['reason'] == 'RT_CSP_HOLD_OBSERVED'
             self.reference = self.measured_reference()
+        waist_before = self.positions[-1][14:16]
         self.until(lambda: self.at('active', 'mpc', 2), 35., 'MPC owns exit')
         assert ('stopping', 'mpc', 1) in self.mode_seen
         assert ('holding', 'mpc', 1) in self.mode_seen
         previous = self.positions[-1][7:14]
         self.until(lambda: max(abs(a-b) for a,b in zip(previous, self.positions[-1][7:14])) > .0001,
                    5., 'MPC changes measured right arm')
-        assert abs(self.positions[-1][14] + .2) < 1e-10
+        if self.waist:
+            self.until(lambda: min(abs(a-b) for a, b in zip(self.positions[-1][14:16], waist_before)) > .00005,
+                       3., 'both waist joints move from measured configuration')
+        else:
+            assert abs(self.positions[-1][14] + .2) < 1e-10
         assert self.count_publishers(self.topic) == 1
         if self.tracer:
             self.until(lambda: any(abs(v) > .001 or abs(w) > .001 for _, v, w in self.base_commands),
@@ -263,6 +269,12 @@ class Probe(Node):
         self.request('teleop')
         self.until(lambda: self.at('active', 'teleop', 3), 8., 'teleop regained exit')
         self.reference = None
+        if self.waist:
+            hold = self.positions[-1][14:16]
+            before = len(self.positions)
+            self.until(lambda: len(self.positions) >= before+20, 2., 'waist held through teleop handoff')
+            assert max(abs(a-b) for a, b in zip(self.positions[-1][14:16], hold)) < .00002
+            assert min(abs(a-b) for a, b in zip(self.positions[-1][14:16], waist_before)) > .00005
         if self.tracer:
             assert self.state['base_phase'] == 'stopped'
             assert self.base_commands[-1][1:] == (0., 0.)
@@ -325,6 +337,7 @@ def main():
     parser.add_argument('--online-reference', action='store_true')
     parser.add_argument('--compliance', action='store_true')
     parser.add_argument('--tracer', action='store_true')
+    parser.add_argument('--waist', action='store_true')
     args = parser.parse_args()
     name = Path(os.readlink(f'/proc/{args.fixture_pid}/exe')).name
     if (name != 'dexbot2_csp_fixture' or os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') != 'LOCALHOST' or
@@ -332,7 +345,7 @@ def main():
         raise SystemExit('Only run this test with the no-hardware CSP fixture in an isolated ROS domain')
     rclpy.init()
     probe = Probe(right_arm_pdo=args.right_arm_pdo, online_reference=args.online_reference,
-                  compliance=args.compliance, tracer=args.tracer)
+                  compliance=args.compliance, tracer=args.tracer or args.waist, waist=args.waist)
     try:
         probe.run(args.fixture_pid)
         if args.right_arm_pdo:
