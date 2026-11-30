@@ -14,7 +14,6 @@ from unittest.mock import Mock, patch
 from bindu_contracts.profile import Profile
 from bindu_hardware.position_mapping import PositionMapping
 from bindu_hardware.soem_feedback import SoemFeedbackGate
-from bindu_runtime.device_assembly import assemble_devices
 from bindu_runtime.robot_setup import RobotSetup
 from bindu_runtime.teleop_deployment import load_deployment
 
@@ -146,8 +145,10 @@ class RobotConfigurationTests(unittest.TestCase):
         self.assertEqual((len(snow.active_joints), len(snow.context_joints)), (16, 4))
         self.assertEqual((len(g1.active_joints), len(g1.context_joints)), (16, 4))
         self.assertNotEqual(snow.active_joints, g1.active_joints)
-        with self.assertRaisesRegex(ValueError, 'INCOMPLETE:wheel_gen2'):
-            RobotSetup.load(CONFIG/'robots/wheel_gen2/robot_wheel_gen2.json', PACKAGES)
+        dexbot = RobotSetup.load(CONFIG/'robots/wheel_gen2/robot_wheel_gen2.json', PACKAGES)
+        self.assertEqual((len(dexbot.active_joints), len(dexbot.context_joints)), (14, 5))
+        self.assertEqual(dexbot.active_joints[:7], tuple(f'left_joint{i}' for i in range(1, 8)))
+        self.assertEqual(dexbot.base_frame, 'dipan_link')
 
     def test_axis_counts_are_derived_and_native_qp_accepts_each_layout(self):
         from bindu_kinematics.bimanual import BimanualQP
@@ -170,6 +171,8 @@ class RobotConfigurationTests(unittest.TestCase):
                     qp.close()
 
     def test_positive_only_limits_and_simulated_initial_position(self):
+        from bindu_runtime.device_assembly import assemble_devices
+
         for group in ('camera', 'hand'):
             with self.subTest(group=group), tempfile.TemporaryDirectory() as tmp:
                 robot = RobotSetup.load(fixture(Path(tmp), positive_limit=True))

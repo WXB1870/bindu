@@ -1,0 +1,76 @@
+{
+  "simulation_only": true,
+  "side": "left",
+  "resource_group": "left_arm",
+  "input_max_age": 0.25,
+  "feedback_max_age": 0.2,
+  "command_max_age": 0.4,
+  "engage_seconds": 1.0,
+  "position_scale": 1.0,
+  "mapping_mode": "robot_base",
+  "operator_yaw_rad": -1.5707963267948966,
+  "kinematics": {
+    "urdf": "dexbot2_kinematic.urdf",
+    "joint_names": [
+      "left_joint1",
+      "left_joint2",
+      "left_joint3",
+      "left_joint4",
+      "left_joint5",
+      "left_joint6",
+      "left_joint7"
+    ],
+    "ee_link": "left_hand",
+    "tool_transform": [
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1
+    ],
+    "locked_joints": {
+      "xiaotui_joint": 0.0,
+      "datui_joint": 0.0,
+      "qugan_joint": 0.0,
+      "bozi_joint": 0.0,
+      "toubu_joint": 0.0,
+      "right_joint1": 0.0,
+      "right_joint2": 0.0,
+      "right_joint3": 0.0,
+      "right_joint4": 0.0,
+      "right_joint5": 0.0,
+      "right_joint6": 0.0,
+      "right_joint7": 0.0
+    },
+    "smooth_weight": 0.1,
+    "solve_timeout": 0.15,
+    "position_tolerance": 0.025,
+    "rotation_tolerance": 0.15,
+    "max_joint_step": 0.25,
+    "measured_context": true
+  },
+  "pose_filter": {
+    "enabled": true,
+    "position": {
+      "min_cutoff_hz": 4.0,
+      "beta": 8.0,
+      "derivative_cutoff_hz": 1.0
+    },
+    "rotation": {
+      "min_cutoff_hz": 4.0,
+      "beta": 2.0,
+      "derivative_cutoff_hz": 1.0
+    }
+  }
+}

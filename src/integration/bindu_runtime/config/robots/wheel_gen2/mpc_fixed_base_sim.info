@@ -1,0 +1,175 @@
+model_information {
+  manipulatorModelType 0
+  removeJoints {
+    [0] "bozi_joint"
+    [1] "datui_joint"
+    [2] "qugan_joint"
+    [3] "toubu_joint"
+    [4] "xiaotui_joint"
+  }
+  baseFrame "dipan_link"
+  eeFrame "right_hand"
+  eeFrame1 "right_hand"
+}
+
+model_settings
+{
+  usePreComputation               true
+  recompileLibraries              true
+}
+
+ddp
+{
+  algorithm                       SLQ
+  nThreads                        3
+  threadPriority                  50
+  maxNumIterations                5
+  minRelCost                      0.1
+  constraintTolerance             1e-3
+  displayInfo                     false
+  displayShortSummary             false
+  checkNumericalStability         false
+  debugPrintRollout               false
+  debugCaching                    false
+  AbsTolODE                       1e-5
+  RelTolODE                       1e-3
+  maxNumStepsPerSecond            100000
+  timeStep                        1e-3
+  backwardPassIntegratorType      ODE45
+  constraintPenaltyInitialValue   20.0
+  constraintPenaltyIncreaseRate   2.0
+  preComputeRiccatiTerms          true
+  useFeedbackPolicy               true
+  strategy                        LINE_SEARCH
+  lineSearch
+  {
+    minStepLength                 1e-2
+    maxStepLength                 1.0
+    hessianCorrectionStrategy     DIAGONAL_SHIFT
+    hessianCorrectionMultiple     1e-3
+  }
+}
+
+rollout
+{
+  AbsTolODE                       1e-5
+  RelTolODE                       1e-3
+  timeStep                        1e-2
+  integratorType                  ODE45
+  maxNumStepsPerSecond            100000
+  checkNumericalStability         false
+}
+
+mpc
+{
+  timeHorizon                     1.0
+  solutionTimeWindow              0.2
+  coldStart                       false
+  debugPrint                      false
+  mpcDesiredFrequency             100
+  mrtDesiredFrequency             400
+}
+
+selfCollision
+{
+  activate  false
+}
+
+jointPositionLimits
+{
+  activate  true
+  mu      0.001
+  delta   1e-3
+}
+
+endEffector {
+  dualArmMode false
+
+    muPosition     10.0
+    muOrientation   5.0
+
+}
+
+finalEndEffector {
+  dualArmMode false
+
+    muPosition     10.0
+    muOrientation   2.0
+
+}
+
+initialState {
+  arm {
+    (0,0) 0.0
+    (1,0) 0.0
+    (2,0) 0.0
+    (3,0) 0.0
+    (4,0) 0.0
+    (5,0) 0.0
+    (6,0) 0.0
+    (7,0) 0.0
+    (8,0) 0.0
+    (9,0) 0.0
+    (10,0) 0.0
+    (11,0) 0.0
+    (12,0) 0.0
+    (13,0) 0.0
+  }
+}
+inputCost {
+  R {
+    arm {
+      scaling 1e-3
+      (0,0) 1.0
+      (1,1) 1.0
+      (2,2) 1.0
+      (3,3) 1.0
+      (4,4) 1.0
+      (5,5) 1.0
+      (6,6) 1.0
+      (7,7) 1.0
+      (8,8) 1.0
+      (9,9) 1.0
+      (10,10) 1.0
+      (11,11) 1.0
+      (12,12) 1.0
+      (13,13) 1.0
+    }
+  }
+}
+jointVelocityLimits {
+  mu 0.01
+  delta 0.001
+  lowerBound { arm {
+    (0,0) -0.2
+    (1,0) -0.2
+    (2,0) -0.2
+    (3,0) -0.2
+    (4,0) -0.2
+    (5,0) -0.2
+    (6,0) -0.2
+    (7,0) -0.2
+    (8,0) -0.2
+    (9,0) -0.2
+    (10,0) -0.2
+    (11,0) -0.2
+    (12,0) -0.2
+    (13,0) -0.2
+  } }
+  upperBound { arm {
+    (0,0) 0.2
+    (1,0) 0.2
+    (2,0) 0.2
+    (3,0) 0.2
+    (4,0) 0.2
+    (5,0) 0.2
+    (6,0) 0.2
+    (7,0) 0.2
+    (8,0) 0.2
+    (9,0) 0.2
+    (10,0) 0.2
+    (11,0) 0.2
+    (12,0) 0.2
+    (13,0) 0.2
+  } }
+}

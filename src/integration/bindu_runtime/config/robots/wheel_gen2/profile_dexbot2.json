@@ -1,0 +1,201 @@
+{
+  "name": "dexbot2_fixed_base",
+  "groups": {
+    "left_arm": [
+      "left_joint1",
+      "left_joint2",
+      "left_joint3",
+      "left_joint4",
+      "left_joint5",
+      "left_joint6",
+      "left_joint7"
+    ],
+    "right_arm": [
+      "right_joint1",
+      "right_joint2",
+      "right_joint3",
+      "right_joint4",
+      "right_joint5",
+      "right_joint6",
+      "right_joint7"
+    ],
+    "waist": [
+      "datui_joint",
+      "qugan_joint"
+    ],
+    "head": [
+      "bozi_joint",
+      "toubu_joint"
+    ],
+    "passive": [
+      "xiaotui_joint"
+    ]
+  },
+  "limits": {
+    "xiaotui_joint": [
+      -0.00872664625997165,
+      1.22173047639603
+    ],
+    "datui_joint": [
+      -2.44346095279206,
+      0.0174532925199433
+    ],
+    "qugan_joint": [
+      -1.0471975511966,
+      1.22173047639603
+    ],
+    "bozi_joint": [
+      -0.523598775598299,
+      0.523598775598299
+    ],
+    "toubu_joint": [
+      -0.523598775598299,
+      0.523598775598299
+    ],
+    "left_joint1": [
+      -1.49998831904149,
+      2.0943951023932
+    ],
+    "left_joint2": [
+      -0.19999727898603,
+      2.0943951023932
+    ],
+    "left_joint3": [
+      -1.49998831904149,
+      1.49998831904149
+    ],
+    "left_joint4": [
+      -0.699999203097366,
+      1.99999024315282
+    ],
+    "left_joint5": [
+      -1.49998831904149,
+      1.49998831904149
+    ],
+    "left_joint6": [
+      -1.49998831904149,
+      1.49998831904149
+    ],
+    "left_joint7": [
+      -1.49998831904149,
+      1.49998831904149
+    ],
+    "right_joint1": [
+      -2.0943951023932,
+      1.49998831904149
+    ],
+    "right_joint2": [
+      -2.0943951023932,
+      0.19999727898603
+    ],
+    "right_joint3": [
+      -1.49998831904149,
+      1.49998831904149
+    ],
+    "right_joint4": [
+      -1.99999024315282,
+      0.699999203097366
+    ],
+    "right_joint5": [
+      -1.49998831904149,
+      1.49998831904149
+    ],
+    "right_joint6": [
+      -1.49998831904149,
+      1.49998831904149
+    ],
+    "right_joint7": [
+      -1.49998831904149,
+      1.49998831904149
+    ]
+  },
+  "max_speed": 0.06981317007977318,
+  "capabilities": [
+    "joint_position"
+  ],
+  "execution": {
+    "max_acceleration": 0.13962634015954636,
+    "max_jerk": 0.5585053606381855,
+    "control_period": 0.02,
+    "max_tick_gap": 0.1,
+    "stop_timeout": 5.0,
+    "feedback_tolerances": {
+      "joint_position": 0.01,
+      "joint_velocity": 0.005,
+      "base_linear_velocity": 0.01,
+      "base_angular_velocity": 0.01
+    },
+    "joint_dynamics": {
+      "left_joint1": {
+        "velocity": 0.5235987755982988,
+        "acceleration": 5.235987755982989,
+        "jerk": 4.1887902047863905
+      },
+      "left_joint2": {
+        "velocity": 0.5235987755982988,
+        "acceleration": 5.235987755982989,
+        "jerk": 4.1887902047863905
+      },
+      "left_joint3": {
+        "velocity": 0.5235987755982988,
+        "acceleration": 5.235987755982989,
+        "jerk": 4.1887902047863905
+      },
+      "left_joint4": {
+        "velocity": 0.5235987755982988,
+        "acceleration": 5.235987755982989,
+        "jerk": 4.1887902047863905
+      },
+      "left_joint5": {
+        "velocity": 0.5235987755982988,
+        "acceleration": 5.235987755982989,
+        "jerk": 4.1887902047863905
+      },
+      "left_joint6": {
+        "velocity": 0.5235987755982988,
+        "acceleration": 5.235987755982989,
+        "jerk": 4.1887902047863905
+      },
+      "left_joint7": {
+        "velocity": 0.5235987755982988,
+        "acceleration": 5.235987755982989,
+        "jerk": 4.1887902047863905
+      },
+      "right_joint1": {
+        "velocity": 0.5235987755982988,
+        "acceleration": 5.235987755982989,
+        "jerk": 4.1887902047863905
+      },
+      "right_joint2": {
+        "velocity": 0.5235987755982988,
+        "acceleration": 5.235987755982989,
+        "jerk": 4.1887902047863905
+      },
+      "right_joint3": {
+        "velocity": 0.5235987755982988,
+        "acceleration": 5.235987755982989,
+        "jerk": 4.1887902047863905
+      },
+      "right_joint4": {
+        "velocity": 0.5235987755982988,
+        "acceleration": 5.235987755982989,
+        "jerk": 4.1887902047863905
+      },
+      "right_joint5": {
+        "velocity": 0.5235987755982988,
+        "acceleration": 5.235987755982989,
+        "jerk": 4.1887902047863905
+      },
+      "right_joint6": {
+        "velocity": 0.5235987755982988,
+        "acceleration": 5.235987755982989,
+        "jerk": 4.1887902047863905
+      },
+      "right_joint7": {
+        "velocity": 0.5235987755982988,
+        "acceleration": 5.235987755982989,
+        "jerk": 4.1887902047863905
+      }
+    }
+  }
+}

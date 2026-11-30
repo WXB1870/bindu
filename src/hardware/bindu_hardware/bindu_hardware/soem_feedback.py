@@ -16,6 +16,8 @@ class SoemFeedbackGate:
         self.max_age = max_age
         self.future_tolerance = future_tolerance
         self.status_time = None
+        self.status = {}
+        self.raw_positions = None
         self.status_healthy = False
         self.sample = None
         self.last_stamp = 0.
@@ -23,6 +25,7 @@ class SoemFeedbackGate:
 
     def observe_status(self, report, received_at):
         self.status_healthy = False
+        self.status = {}
         if not math.isfinite(received_at):
             raise ValueError('SOEM_STATUS_TIME')
         fields = {}
@@ -34,6 +37,7 @@ class SoemFeedbackGate:
                     raise ValueError('SOEM_STATUS_DUPLICATE')
                 fields[key] = value
         self.status_time = received_at
+        self.status = fields
         self.status_healthy = all(fields.get(k) == v for k, v in (
             ('alive', '1'), ('ready', '1'), ('error', '0'), ('hand_held_mask', '0')))
         if not self.status_healthy:
@@ -50,14 +54,16 @@ class SoemFeedbackGate:
             self.sample = None
             raise ValueError('SOEM_JOINT_STATE_INVALID')
         try:
-            mapped = self.mapping.decode(dict(zip(names, positions)))
+            raw = dict(zip(names, positions))
+            mapped = self.mapping.decode(raw)
         except ValueError as exc:
             self.sample = None
             raise ValueError('SOEM_JOINT_STATE_INVALID') from exc
         self.last_stamp = stamp
         self.sample = (stamp, mapped)
+        self.raw_positions = raw
 
-    def take(self, now):
+    def latest(self, now):
         if not math.isfinite(now):
             raise ValueError('SOEM_FEEDBACK_TIME')
         if (not self.status_healthy or self.status_time is None or
@@ -66,8 +72,14 @@ class SoemFeedbackGate:
                 self.sample is None):
             return None
         stamp, positions = self.sample
-        if (stamp <= self.last_published_stamp or now - stamp > self.max_age or
+        if (now - stamp > self.max_age or
                 stamp - now > self.future_tolerance):
             return None
-        self.last_published_stamp = stamp
         return stamp, positions
+
+    def take(self, now):
+        sample = self.latest(now)
+        if sample is None or sample[0] <= self.last_published_stamp:
+            return None
+        self.last_published_stamp = sample[0]
+        return sample

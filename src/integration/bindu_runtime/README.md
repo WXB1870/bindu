@@ -105,13 +105,13 @@ Snowbot 当前配方、模型、设备适配及 PICO 操作分别由独立工作
 | [robots/snowbot/](../../../../../snowbot/src/snowbot_bringup/config/robots/snowbot) | 本体、位置执行、单／双臂、PICO及物理参数；真实接口与仿真分别维护，见下表 |
 | [robots/g1/](config/robots/g1) | 临时G1模型、执行限制、单／双臂及碰撞检查，均用于模拟验证 |
 | [robots/huawei_v34/](config/robots/huawei_v34) | 旧单臂模型的执行与遥操作模拟基线 |
-| [robots/wheel_gen2/](config/robots/wheel_gen2) | 二代位置映射、Airy雷达预适配及未补齐的本体描述 |
+| [robots/wheel_gen2/](config/robots/wheel_gen2) | Dexbot-2 固定底盘模拟器配方、历史位置映射及 Airy 预适配 |
 | [navigation/](config/navigation) | LIO／定位算法参数、导航站点、仿真房间及传感器扰动；真机还需模型与标定 |
 | [vla/](config/vla) | Pi客户端及回环示例，真实模型服务待联调 |
 | [simulation/](config/simulation) | 通用模拟执行参数，用于接口与任务验证 |
 | [tests/config/](../../../tests/config) | 验证专用夹具，不安装到运行包 |
 
-运行包提供参数配置与示例；真机配置需按对应设备与现场条件选择；新增配置按职责放入对应目录。Snowbot源位置接口保留`snowbot_vendor_position.json`，真机工具装配使用`snowbot_real_position.json`；二代的[position_mapping_wheel_gen2.json](config/robots/wheel_gen2/position_mapping_wheel_gen2.json)维护通道／单位／方向映射，[navigation_wheel_gen2_airy.json](config/robots/wheel_gen2/navigation_wheel_gen2_airy.json)尚缺基座系、外参与高度范围。`robot_wheel_gen2.json`的模型、profile及遥操作仍为空；`robot_snowbot.json`当前绑定仿真profile。真机位置链使用下表专用配方，完整PICO开合／虚握流程仍待实体适配。
+运行包提供参数配置与示例；真机配置需按对应设备与现场条件选择；新增配置按职责放入对应目录。Snowbot源位置接口保留`snowbot_vendor_position.json`，真机工具装配使用`snowbot_real_position.json`；二代的[position_mapping_wheel_gen2.json](config/robots/wheel_gen2/position_mapping_wheel_gen2.json)维护通道／单位／方向映射，[navigation_wheel_gen2_airy.json](config/robots/wheel_gen2/navigation_wheel_gen2_airy.json)尚缺基座系、外参与高度范围。Dexbot-2 的模型、profile 和遥操作入口见[固定底盘模拟器](#dexbot-2-固定底盘模拟器)。`robot_snowbot.json`当前绑定仿真profile。真机位置链使用下表专用配方，完整PICO开合／虚握流程仍待实体适配。
 
 安装保持相同目录结构。旧`teleop_snowbot_deployment.json`并入`deployments/teleop_robot_deployment.json`，schema 1读取仍兼容；升级需重建运行包并更新外部脚本中的旧平铺路径。
 
@@ -345,7 +345,7 @@ ros2 topic echo /bindu_snowbot/teleop/mode_state
 
 ### 手动选择本体与自由度
 
-Snowbot 与二代轮式是两个独立真机目标，分别维护配置，不共享型号专用关节映射、标定或握持参数。`robot_snowbot.json` 当前可运行已有运动学模拟；`robot_wheel_gen2.json` 是明确未完成的本体登记，`model/profile/teleop` 为 `null`，检查会返回 `ROBOT_CONFIG_INCOMPLETE:wheel_gen2`，不会回退到 Snowbot。G1 的 `robot_g1_fixture.json` 仅作既有模型兼容验证。
+Snowbot 与二代轮式是两个独立真机目标，分别维护配置，不共享型号专用关节映射、标定或握持参数。`robot_snowbot.json` 当前可运行已有运动学模拟；`robot_wheel_gen2.json` 对应 Dexbot-2 固定底盘共用执行入口。G1 的 `robot_g1_fixture.json` 仅作既有模型兼容验证。
 
 默认`teleop_only.launch.py`读取`config/deployments/teleop_robot_deployment.json`（schema 2），通过`robot_config`选择模型、profile、单臂和工具配置。旧`teleop_snowbot_deployment.json`示例已并入该入口；schema 1解析与`snowbot_sim.launch.py`参数仍兼容。分类位置与升级要求见[运行装配的配置目录](#配置目录)。
 
@@ -372,7 +372,7 @@ ros2 launch bindu_runtime teleop_only.launch.py config:=/absolute/path/deploymen
 
 - `model`：控制URDF、显示URDF和基座frame；机械尺寸、转轴和机械限位来自模型。
 - `profile`：具名执行组与运行限制；每个关节只能属于一个执行组。工具配置通过组列表定义共享身体及左右臂的关节，自由度由列表计算。
-- `teleop.single_arm/tool`：引用匹配本体的单臂及工具控制配置；工具安装变换和握持约束仍由原工具配置维护。
+- `teleop.single_arm/tool`：引用匹配本体的单臂及工具控制配置。仅独立手臂控制的本体可将工具配置设为 `null`。
 - `position_mapping`：可选的独立位置协议映射文件。模型使用自身关节名和SI量；当前映射支持转动关节的rad/deg、方向和偏置。偏置以协议单位表示，`wire = direction × unit_scale × model + offset`，反馈反向转换。机械零位已由底层校准时，不在此重复添加编码器零位。
 
 本体配置中的相对路径以**本体配置文件**为基准，模型可用 `package://包名/相对路径` 从ament安装索引查找。既有单臂/工具配置内部的`urdf`和工具碰撞`demo.display_urdf`仍相对所选控制URDF目录，单臂`collision_model`相对单臂配置文件；复制配置时须保留这些路径约定。启动前检查模型树、标量关节类型、分组和限位覆盖、末端frame、左右组对应以及完整实测上下文。控制与显示模型的关节树、类型、转轴及固定/活动关节安装变换须一致，显示模型不能多出无反馈的活动轴；工具碰撞检查必须引用所选显示模型。这是模型和配置的交叉检查，求解器及工具几何的进一步预检仍在建立会话时执行。固定/被动/mimic并非“补零的活动关节”：当前求解器不支持的关节类型或耦合会明确拒绝；不参与求解的活动关节仍须在profile中提供反馈。非零区间限位现在合法，运动学模拟仅为这些轴选择区间内的初值，不据此生成真实准备动作。
@@ -381,9 +381,52 @@ ros2 launch bindu_runtime teleop_only.launch.py config:=/absolute/path/deploymen
 
 **二代位置协议映射范围。** `position_mapping_wheel_gen2.json` 根据2026-09-20资料中的`ipc_protocol.hpp`和`rt_robot_config.hpp`定义：14臂轴及2躯干轴映射到48通道，两个躯干模型角均取硬件角的负值，其余32通道明确列为保持通道。`PositionMapping`只负责严格双向转换与整包组装；须先由调用方确认反馈新鲜、控制权及接管条件，再捕获保持值。无捕获、部分目标、缺失/NaN反馈、重复映射会拒绝，坏反馈、标定换算后的非有限结果或失败重捕获会废弃旧保持值。此映射不是ROS硬件驱动，不能把保持手指角度等同于可靠夹持，也未实现`tight`到灵巧手的实体动作。
 
-二代资料中的`dexbot.urdf`含12个腿部活动关节，而当前接口未提供其反馈，也没有颈部/手部完整运动链；需核对实际轮式模型和工具安装后填写该本体的model/profile/teleop。Snowbot使用上节独立底层位置适配入口，不能沿用二代48通道协议；通用遥操作入口的`soem_ros2`等未实现后端仍在节点启动前拒绝，原有模拟保护保留。
+### Dexbot-2 固定底盘模拟器
 
+[本体配置](config/robots/wheel_gen2/robot_wheel_gen2.json) 的运动学取自 S600 安装目录
+`s600_bringup/model/s600.urdf`。独立遥控两臂各七轴，身体四轴和手指通道以会话开始的反馈为线端保持值。
+小腿角按现场模型的 `-0.5 × datui_joint` 推导。模型与线端均使用弧度，这一版控制模型只包含运动学和惯性。
+保留旧版 16 关节映射供原只读入口使用。新的适配器使用 [Dexbot-2 映射](config/robots/wheel_gen2/position_mapping_dexbot2.json)。
 
+加载 ROS 2、Bindu 和 `soem_shm_control` 工作区后，在独立 ROS 域的各个终端设置
+`ROS_DOMAIN_ID=94`、`ROS_LOCALHOST_ONLY=1`。桥和模拟器共用新的测试 SHM 名称：
+
+```bash
+ros2 run soem_shm_control shm_simulator --shm /dexbot2_orin_sim --auto-arm --print-rx
+ros2 run soem_shm_control ros2_shm_bridge --ros-args \
+  -p shm_name:=/dexbot2_orin_sim \
+  -p command_topic:=/dexbot2_sim/joint_position_command \
+  -p state_topic:=/dexbot2_sim/joint_states -p status_topic:=/dexbot2_sim/shm_status
+ros2 run bindu_runtime dexbot2_sim
+```
+
+遥操作订阅同一命名空间的 `teleop/vr/input`。用 Bindu `vr_input` 产生
+`runtime_mode=simulation`、`side=both` 的输入，Pinocchio/CasADi 需与该 ROS Python ABI 匹配。
+选择控制源或取消分别调用 `/dexbot2_sim/teleop`、`/dexbot2_sim/mpc`、`/dexbot2_sim/cancel`，
+服务类型为 `std_srvs/srv/Trigger`。需要 MPC 时，用配套算例启动 Orin 节点：
+
+```bash
+cfg="$(ros2 pkg prefix --share bindu_runtime)/config/robots/wheel_gen2"
+model="$(ros2 pkg prefix --share bindu_description)/urdf/dexbot2_kinematic.urdf"
+codegen="$(mktemp -d)"
+ros2 run bindu_runtime dexbot2_sim --ros-args \
+  -p mpc_command:="['/absolute/path/ocs2_bridge','$cfg/mpc_fixed_base_sim.info','$model','$codegen','$cfg/mpc_wrist_probe_sim.txt','fixed-arm','1','1']"
+```
+
+OCS2 使用论文项目的 `仿真闭环/自主全流程/ocs2_bridge.cpp` 编译入口。算例在身体零位固定五个上下文关节，给右腕
+一段几何参考。目标文件每行依次为时间、末端 XYZ 和四元数 XYZW。替换算例时，求解器的具名输出应覆盖双臂，
+并将身体固定在与反馈相符的构型。
+
+`/dexbot2_sim/state` 提供软件会话、上次发送时间、桥上游样本和 RT 接纳样本。结合模拟器 `--print-rx` 与
+`/dexbot2_sim/joint_states` 可对照已接纳目标和实测。模拟器将已接纳位置作为设备参考，并对模拟实测限速。
+真实 RT 的 CSP 内部参考需用现场的读数单独关联。
+源切换先撤销旧软件会话，等待模拟器报告 Disarmed，再从新测量启动。反馈或计算失联时停流，由设备看门狗处理。
+
+真实 RT 的接管通过 S600 本机操作。已安装关节桥的 `stream_control` 停止和恢复接口仅支持模拟器。
+原 `s600_execution` 的 CSP 保持和本地停稳证据仍需在真实装配中保留或验证替代路径。
+
+2026-11-30，116 上用真实 IK、OCS2、关节桥和共享内存模拟器完成遥操作→MPC→遥操作、取消与 VR 断流。
+测试目录为 `/tmp/dexbot2-orin-sim.MjSRAg`，记录见 `graph.log`、`bridge.log` 和 `rt.log`。
 
 ### 8.3.1 按需装配与现场转接
 

@@ -170,8 +170,9 @@ def configuration_snapshot(path, share, *, effective_arguments=None):
             files[key] = Path(arguments[key])
     if arguments.get('robot_config'):
         robot = RobotSetup.load(arguments['robot_config'])
-        files.update(profile=robot.profile_path, tool=robot.tool_config,
-                     urdf=robot.urdf, display_urdf=robot.display_urdf)
+        files.update(profile=robot.profile_path, urdf=robot.urdf, display_urdf=robot.display_urdf)
+        if robot.tool_config is not None:
+            files['tool'] = robot.tool_config
         files.update({'single_arm_'+side: value for side, value in robot.single_arm.items()})
     sources = {}
     for key, source in files.items():

@@ -70,7 +70,9 @@ class VRInputNode(RuntimeNode):
         if self.mapping=='pico_snowbot_v1' and self.get_parameter('robot_config').value:
             from .robot_setup import RobotSetup
             robot=RobotSetup.load(self.get_parameter('robot_config').value)
-            cfg.update(display_urdf=str(robot.display_urdf),display_tool_config=str(robot.tool_config))
+            cfg['display_urdf'] = str(robot.display_urdf)
+            if robot.tool_config is not None:
+                cfg['display_tool_config'] = str(robot.tool_config)
         self.receiver = VuerReceiver({**cfg,'runtime_mode':self.runtime_mode})
         # Both sides share one receiver event; retain both messages until DDS
         # delivers the pair to mode, single-arm and bimanual subscribers.

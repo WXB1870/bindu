@@ -117,7 +117,8 @@ class RobotSetup:
     display_urdf: Path
     base_frame: str
     single_arm: dict
-    tool_config: Path
+    tool_config: Path | None
+    position_mapping: Path | None
     profile: Profile
     active_joints: tuple
     context_joints: tuple
@@ -171,47 +172,65 @@ class RobotSetup:
                 raise ValueError('ROBOT_DISPLAY_KINEMATICS:' + name)
         single = {side: resolve_file(value, path, packages)
                   for side, value in teleop['single_arm'].items()}
+        single_groups = {}
         for side, config_path in single.items():
             config = load_config(config_path, profile, urdf.parent)
             kin = config['kinematics']
+            single_groups[side] = config['resource_group']
             if (config['side'] != side or Path(kin['urdf']).resolve() != urdf or
                     kin['ee_link'] not in links or kin.get('measured_context') is not True or
                     set(kin['locked_joints']) != names-set(kin['joint_names'])):
                 raise ValueError('ROBOT_SINGLE_ARM_MODEL:' + side)
-        tool_path = resolve_file(teleop['tool'], path, packages)
-        tool = json.loads(tool_path.read_text())
-        if ('input_frame' in tool and tool['input_frame'] != base):
-            raise ValueError('ROBOT_TOOL_INPUT_FRAME')
-        if tool.get('collision_scope') == 'configured_tool_geometry':
-            collision_model = resolve_file(tool['demo']['display_urdf'], urdf, packages)
-            if collision_model != display:
-                raise ValueError('ROBOT_TOOL_COLLISION_MODEL')
-        groups = tool['resource_groups']
-        if (len(groups) not in (2, 3) or len(groups) != len(set(groups)) or
-                any(g not in profile.groups or not profile.groups[g] for g in groups)):
-            raise ValueError('ROBOT_TOOL_GROUPS')
-        if (Path(urdf.parent / tool['urdf']).resolve() != urdf or
-                tool['left_frame'] not in links or tool['right_frame'] not in links):
-            raise ValueError('ROBOT_TOOL_MODEL')
-        for side, group in zip(('left', 'right'), groups[-2:]):
-            if side in single and json.loads(single[side].read_text())['resource_group'] != group:
-                raise ValueError('ROBOT_TOOL_SIDE:' + side)
+        tool_path = None
+        if teleop['tool'] is None:
+            groups = list(single_groups.values())
+            if not groups or len(set(groups)) != len(groups):
+                raise ValueError('ROBOT_SINGLE_ARM_GROUPS')
+        else:
+            tool_path = resolve_file(teleop['tool'], path, packages)
+            tool = json.loads(tool_path.read_text())
+            if ('input_frame' in tool and tool['input_frame'] != base):
+                raise ValueError('ROBOT_TOOL_INPUT_FRAME')
+            if tool.get('collision_scope') == 'configured_tool_geometry':
+                collision_model = resolve_file(tool['demo']['display_urdf'], urdf, packages)
+                if collision_model != display:
+                    raise ValueError('ROBOT_TOOL_COLLISION_MODEL')
+            groups = tool['resource_groups']
+            if (len(groups) not in (2, 3) or len(groups) != len(set(groups)) or
+                    any(g not in profile.groups or not profile.groups[g] for g in groups)):
+                raise ValueError('ROBOT_TOOL_GROUPS')
+            if (Path(urdf.parent / tool['urdf']).resolve() != urdf or
+                    tool['left_frame'] not in links or tool['right_frame'] not in links):
+                raise ValueError('ROBOT_TOOL_MODEL')
+            for side, group in zip(('left', 'right'), groups[-2:]):
+                if side in single_groups and single_groups[side] != group:
+                    raise ValueError('ROBOT_TOOL_SIDE:' + side)
         active = tuple(n for group in groups for n in profile.groups[group])
         context = tuple(sorted(names-set(active)))
         # Include each semantic input once; no dependence on installation prefix.
-        files = [path, profile_path, urdf, display, tool_path, *single.values()]
+        files = [path, profile_path, urdf, display]
+        if tool_path is not None:
+            files.append(tool_path)
+        files.extend(single.values())
         for config_path in single.values():
             collision = json.loads(config_path.read_text())['kinematics'].get('collision_model')
             if collision:
                 files.append(resolve_file(collision, config_path, packages))
+        mapping = None
         if raw['position_mapping'] is not None:
             from bindu_hardware.position_mapping import PositionMapping
             mapping = resolve_file(raw['position_mapping'], path, packages)
-            PositionMapping(json.loads(mapping.read_text()), names)
+            mapping_config = json.loads(mapping.read_text())
+            # A context-only passive model joint can lack a device channel.
+            mapped_names = set(mapping_config['joints'])
+            missing = names - mapped_names
+            if not missing <= set(profile.groups.get('passive', ())):
+                raise ValueError('ROBOT_POSITION_MAPPING_LAYOUT')
+            PositionMapping(mapping_config, names - missing)
             files.append(mapping)
         digest = hashlib.sha256(b'\0'.join(p.read_bytes() for p in files)).hexdigest()
         return cls(raw['robot_id'], path, profile_path, urdf, display, base,
-                   single, tool_path, profile, active, context, digest)
+                   single, tool_path, mapping, profile, active, context, digest)
 
     def summary(self):
         return {'robot': self.robot_id, 'configuration_sha256': self.digest,

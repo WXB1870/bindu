@@ -279,7 +279,7 @@ python3 -m tests.physics.validate_nav2_physics --output artifacts/navigation-roo
 
 用户确认Airy位于机器人胸口。资料中T1/T2为可动躯干轴；现场模型仅有一个`torso_joint`，没有第二躯干关节或雷达安装link。因此，在证明雷达刚性固定于底盘或躯干受控锁定并持续监测前，当前桥接的固定`base→scan`外参不能用于躯干活动时的建图/导航；后续需要实测胸口外参、完整运动链和与点云时间对齐的关节反馈，或采用确实固定的装配。高位扫描还需单独检查低矮障碍覆盖。`navigation_wheel_gen2_airy.json`的外参、高度切片继续保持`null`并拒绝启动。
 
-其余传感器盘点：Orin枚举到D455、D435I及两台普通相机，已有`realsense2_camera` ROS包，但检查时没有相机／IMU话题；不能把D435I的IMU硬件等同于已标定且时间同步的LIO输入。超声波`/dev/ultrasonic`存在，一轮8路Modbus读取均有应答，其中3路测得距离、5路返回“无目标或未接探头”，单轮不能判定后5路故障；当前无超声波ROS发布节点。底盘速度／里程计／停车反馈、雷达外参、地图和低位避障仍未验收；`robot_wheel_gen2.json`保持不完整并拒绝启动。
+其余传感器盘点：Orin枚举到D455、D435I及两台普通相机，已有`realsense2_camera` ROS包，但检查时没有相机／IMU话题；不能把D435I的IMU硬件等同于已标定且时间同步的LIO输入。超声波`/dev/ultrasonic`存在，一轮8路Modbus读取均有应答，其中3路测得距离、5路返回“无目标或未接探头”，单轮不能判定后5路故障；当前无超声波ROS发布节点。底盘速度／里程计／停车反馈、雷达外参、地图和低位避障仍未验收；Dexbot-2 的位置控制配方用于固定底盘模拟器，导航装配仍待补齐。
 
 2026-10-12补查关节现场链路：S600的`~/Documents/SOEM-demo/src/ros2_shm_control/install_ros`已安装`soem_shm_control`，含`ros2_shm_bridge`和`shm_simulator`；仅检查系统默认ROS环境会漏掉此覆盖层。现场检查时RT控制器、桥接均未运行，默认共享内存和域0关节反馈话题不存在。桥接源码在100Hz计时回调中写共享内存命令槽，即使没有有效上游目标也写`enable=0`；资料中的实机RT启动参数`--auto-start`会复位并移动手指，属于运动操作；只读状态查询需使用独立的观察入口。本机文档列明48通道名称、ROS话题、状态门槛和组包协议；实际关节测量与现场运动验证尚未完成。
 
