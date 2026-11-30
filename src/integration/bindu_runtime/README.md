@@ -439,7 +439,25 @@ Orin 的 `dexbot2_real` 直接向 `/robot/joint_position_command` 发布，S600 
 ros2 run bindu_runtime dexbot2_real
 ```
 
-现场构建使用 Orin 的 ROS 2 Humble 和对应 Python ABI。允许命令的启动配方须显式设置
+在 Orin 加载 ROS 2 Humble、已有 `soem_shm_control` 消息工作区，以及按
+[`requirements-teleop.txt`](../../../tools/requirements/requirements-teleop.txt) 准备的 Python 3.10 环境。
+若通过 `PYTHONPATH` 暴露该环境的包，将 `/usr/lib/python3.10` 放在包目录前，避免 Vuer 的旧 `argparse` 覆盖标准库。
+例如在已激活 Python 环境的终端，从 Bindu 源码根目录构建本入口实际使用的包：
+
+```bash
+teleop_site="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+export PYTHONPATH="/usr/lib/python3.10:$teleop_site:$teleop_site/cmeel.prefix/lib/python3.10/site-packages${PYTHONPATH:+:$PYTHONPATH}"
+export LD_LIBRARY_PATH="$teleop_site/cmeel.prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+colcon build --base-paths \
+  src/shared/bindu_interfaces src/shared/bindu_contracts \
+  src/hardware/bindu_hardware src/hardware/bindu_description \
+  src/capabilities/bindu_teleoperation src/capabilities/bindu_kinematics \
+  src/integration/bindu_runtime
+source install/local_setup.bash
+```
+
+S600 用现有共享内存协议头增量构建 `ros2_shm_bridge`，由现场在启动关节桥时传入 `arm_observation:=true`。
+允许命令的 Orin 启动配方须显式设置
 `command_enabled:=true` 和所选 RT 验证过的 14 路 `arm_kp_raw`。
 遥操作沿用 Bindu `vr_input`，配置 `runtime_mode=real`、`side=both`。
 固定底盘 MPC 只需提供本机编译的 `ocs2_bridge` 可执行路径，可用 `right_wrist_displacement_m`
@@ -460,6 +478,9 @@ ros2 run bindu_runtime dexbot2_real
 2026-12-01，116 在独立 ROS 域用按 .118 协议编译的关节桥及无硬件 CSP 夹具完成接管、互切、取消、释放、
 重新接管和断流，并复验原共享内存模拟链路。实机协议验证日志见
 `116:/tmp/dexbot2-orin-sim.MjSRAg/real-protocol.8aE8Tr/graph.log`。
+同机隔离的 Humble/Python 3.10 容器完成安装构建。通过 `ros2 run` 启动的只读实例与控制实例在不同
+ROS 命名空间中共存，控制实例完成接管、IK 遥控、取消保持和释放。该轮使用 x86_64 和无硬件 RT 夹具，
+记录见 `116:/tmp/dexbot2-orin-sim.MjSRAg/humble-install.7MKjEb/installed-graph.log`。
 现场依次确认双方编译和时间窗、48 路反馈、本地接管后的保持、小幅遥控、几何闭环、互切和停止，
 再比较实机的 Orin 目标、RT 参考和实测，判断插值与跟随延迟。
 
