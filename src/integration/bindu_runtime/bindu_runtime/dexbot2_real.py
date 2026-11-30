@@ -20,7 +20,7 @@ from .dexbot2_tracer import Dexbot2Tracer
 
 class Dexbot2Real(Dexbot2Node):
     def __init__(self, compliance_factory=None, *, tracer_factory=Dexbot2Tracer):
-        super().__init__('real', publish_mobile=self._publish_mobile)
+        super().__init__('real', publish_mobile=self._publish_mobile, limit_mpc_position=self._limit_mpc_position)
         readonly = ParameterDescriptor(read_only=True)
         self.enabled = self.declare_parameter('command_enabled', False, descriptor=readonly).value
         gains = self.declare_parameter('arm_kp_raw', [0], descriptor=readonly).value
@@ -261,6 +261,9 @@ class Dexbot2Real(Dexbot2Node):
 
     def _publish_target(self, reference):
         self.real_session.publish_target(reference, self.observer.sample)
+
+    def _limit_mpc_position(self, name, position):
+        return self.real_session.limit_mpc_position(name, position, self.observer.sample)
 
     def _publish_mobile(self, reference, velocity):
         msg = self.base.command(velocity)

@@ -21,7 +21,7 @@ from .robot_setup import RobotSetup
 
 
 class Dexbot2Node(Node):
-    def __init__(self, runtime_mode, *, publish_mobile=None):
+    def __init__(self, runtime_mode, *, publish_mobile=None, limit_mpc_position=None):
         self.runtime_mode = runtime_mode
         super().__init__('dexbot2_' + ('real' if runtime_mode == 'real' else 'sim'))
         from soem_shm_control.msg import RobotCommand
@@ -34,7 +34,8 @@ class Dexbot2Node(Node):
         self.robot = RobotSetup.load(robot_config)
         self.device = Dexbot2Device(json.loads(self.robot.position_mapping.read_text()),
                                     self.robot.active_joints, self.robot.profile.groups.get('waist', ()))
-        self.execution = Dexbot2Execution(self.robot.profile, self._publish_target, publish_mobile=publish_mobile)
+        self.execution = Dexbot2Execution(self.robot.profile, self._publish_target, publish_mobile=publish_mobile,
+                                          limit_mpc_position=limit_mpc_position)
         namespace = '/robot' if runtime_mode == 'real' else '/dexbot2_sim'
         self.command_topic = namespace + '/joint_position_command'
         self.status_topic = namespace + '/shm_status'

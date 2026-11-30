@@ -162,6 +162,15 @@ class Dexbot2RealSession:
             if abs(position - sample.positions[name]) > limit:
                 raise ValueError(code)
 
+    def limit_mpc_position(self, name, position, sample):
+        if name in self.device.arm_names:
+            # Leave 1° of the tracking budget for drive lag. The tracking
+            # guard still compares the sent target against the measured arm.
+            lead = self.MAX_ARM_LEAD - math.radians(1.)
+            current = sample.reference[name]
+            return min(current + lead, max(current - lead, position))
+        return position
+
     def publish_target(self, target, sample):
         if not target.keys() <= sample.reference.keys():
             raise ValueError('DEXBOT2_RT_WAIST_REFERENCE_LOST')

@@ -1,9 +1,12 @@
 """Dexbot-2 mode transitions against the production wire mapping."""
 import json
+import math
+from types import SimpleNamespace
 import unittest
 
 from bindu_hardware.dexbot2 import Dexbot2Device, Dexbot2RtObserver
 from bindu_runtime.dexbot2_execution import Dexbot2Execution
+from bindu_runtime.dexbot2_real_session import Dexbot2RealSession
 from bindu_runtime.robot_setup import RobotSetup
 from tests.support.paths import ROOT
 
@@ -73,6 +76,32 @@ class Dexbot2ExecutionTests(unittest.TestCase):
         status, feedback = self.device.snapshot(1.02)
         self.assertEqual((status.state, status.error), (4, 2))
         self.assertIsNone(feedback)
+
+    def test_mpc_uses_the_limited_reference_as_its_next_integration_seed(self):
+        feedback = self.capture(1., .1)
+        device = Dexbot2RealSession(self.robot.profile, self.device, [300.] * 14, None, None)
+        rt = SimpleNamespace(reference=dict(feedback.positions), positions=dict(feedback.positions))
+        self.execution.limit_mpc_position = lambda name, position: device.limit_mpc_position(name, position, rt)
+        mpc = self.execution.begin('mpc', rt.reference, 1., 10.)
+        joint = 'left_joint1'
+        speeds = dict.fromkeys(self.execution.arm_names, 0.)
+        speeds[joint] = .2
+        for i in range(1, 26):
+            stamp = 1. + i * .02
+            self.assertTrue(self.execution.submit_mpc(mpc, speeds, stamp, stamp + .1, stamp, stamp + 9.))
+        held = .1 + math.radians(2.)
+        self.assertAlmostEqual(self.execution.reference[joint], held)
+        self.assertAlmostEqual(self.sent[-1][0], held)
+
+        # Integration is bounded around the observed RT reference, while the
+        # existing guard still rejects excessive physical following error.
+        rt.positions[joint] = .08
+        with self.assertRaisesRegex(ValueError, 'DEXBOT2_RT_TARGET_LEAD'):
+            device.publish_target(self.execution.reference, rt)
+
+        speeds[joint] = -.2
+        self.assertTrue(self.execution.submit_mpc(mpc, speeds, 1.52, 1.62, 1.52, 10.52))
+        self.assertAlmostEqual(self.sent[-1][0], held - .004)
 
     def test_rt_acknowledges_previous_write_with_newer_sample_pending(self):
         observer = Dexbot2RtObserver(self.device)

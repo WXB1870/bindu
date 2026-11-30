@@ -16,10 +16,11 @@ class Dexbot2Execution:
     post-handoff positions from which command generation begins.
     """
 
-    def __init__(self, profile, publish, *, publish_mobile=None):
+    def __init__(self, profile, publish, *, publish_mobile=None, limit_mpc_position=None):
         self.profile = profile
         self.publish = publish
         self.publish_mobile = publish_mobile
+        self.limit_mpc_position = limit_mpc_position
         self.arm_names = tuple(profile.groups['left_arm']) + tuple(profile.groups['right_arm'])
         self.session = None
         self.epoch = 0
@@ -72,6 +73,8 @@ class Dexbot2Execution:
             speed = self.profile.speed(name)
             low, high = self.profile.limits[name]
             position = self.reference[name] + min(speed, max(-speed, velocity)) * dt
+            if self.limit_mpc_position is not None:
+                position = self.limit_mpc_position(name, position)
             reference[name] = min(high, max(low, position))
         self._submit(reference, observed, monotonic_now, base_velocity)
         return True
