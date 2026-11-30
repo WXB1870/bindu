@@ -561,6 +561,30 @@ S600 现场标定前，以原始计数记录，避免把计数解释为 N·m。
 应用使用 `compliance_calibration` 指向该工位的标定文件。名义参考与 OCS2 仍走同一个关节出口。
 现场参数、标定文件字段和夹具验证见论文项目的 `仿真闭环/主动补偿验证/README.md`。
 
+#### Dexbot-2 Tracer 联动
+
+`tracer_enabled:=true` 时，`mpc` 选择随包安装的 `mpc_tracer.info`。Orin 把在线腕部轨迹和
+Tracer 里程计放在 `tracer_odom_frame`，默认 `odom`。在线轨迹的 `joint_names` 仍为 `[right_hand]`。
+配置 `mpc_reference_topic`，填写实测 `tracer_track_m` 和本轮 `tracer_wheel_cap_m_s`，
+核对 `tracer_cad_yaw_rad` 对应的 CAD 到驱动系转换。Bindu 从 `tracer_odom_topic` 读取位姿，
+用 `tracer_can_interface` 被动读取 `0x221` 运动反馈，向 `tracer_command_topic` 发布 `Twist`。
+默认话题为 `/odom` 和 `/cmd_vel`，CAN 接口默认 `can0`。
+
+只有移动 MPC 会话持有底盘发布端点。正常换源时先发零速，随后等待 S600 位置保持回执与 Tracer
+新 CAN 速度样本的停稳窗口，再开启新源。状态字段 `base_phase` 表示底盘停止确认。
+丢失有效 CAN 反馈时发零速并撤掉底盘发布端点，同时停止上身指令。
+上身仍使用原 `RobotCommand`。本配方驱动差速底盘与 14 个臂轴，腰部和颈部由实测位置建立保持参考。
+固定底盘估计器的配置用于固定底盘顺应。
+
+松灵 Humble 源码在收到 Twist 时写一帧命令，并以当前 ROS 时间发布来自 SDK 的缓存里程计。
+CAN 接收端超时由底盘固件处理。厂商手册给出 500 ms，现场要核对在用 SDK、固件和断流后的实际行为。
+[厂商驱动](https://github.com/agilexrobotics/tracer_ros2/blob/humble/tracer_base/include/tracer_base/tracer_messenger.hpp)
+· [Tracer 2.0 手册](https://static.generation-robots.com/media/user-manual-tracer-2-0-agilex-robotics.pdf)
+
+116 用实际 OCS2、软件 S600 和模拟 CAN 运动帧验证联动、切换与断流。断流算例继续发布 ROS 里程计，
+底盘结果为 `unconfirmed`。Humble x86 容器确认安装了所需 Python 模块和 MPC 任务。
+记录位于 `116:/tmp/dexbot2-orin-sim.MjSRAg/tracer.dBtlVp/`。
+
 ### 8.3.1 按需装配与现场转接
 
 用户于2026-10-09明确：现场不一定能部署全部代码或直接适配现有动作接口，可能需要增加转接层，部分模块也不会启动。上面的部署单元是职责划分；实际部署按所需能力和已有平台选取，功能链路不要求每个环节都使用 Bindu 的节点。

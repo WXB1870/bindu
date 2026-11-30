@@ -1,4 +1,4 @@
-"""One Orin execution exit for named teleop targets and fixed-base MPC."""
+"""One Orin execution exit for named teleop targets and MPC."""
 from dataclasses import dataclass
 import math
 
@@ -16,9 +16,10 @@ class Dexbot2Execution:
     post-handoff measurement. This layer never replays stored references.
     """
 
-    def __init__(self, profile, publish):
+    def __init__(self, profile, publish, *, publish_mobile=None):
         self.profile = profile
         self.publish = publish
+        self.publish_mobile = publish_mobile
         self.arm_names = tuple(profile.groups['left_arm']) + tuple(profile.groups['right_arm'])
         self.session = None
         self.epoch = 0
@@ -58,7 +59,7 @@ class Dexbot2Execution:
         self._submit(reference, observed, monotonic_now)
         return True
 
-    def submit_mpc(self, session, velocities, observed, valid_until, now, monotonic_now):
+    def submit_mpc(self, session, velocities, observed, valid_until, now, monotonic_now, *, base_velocity=None):
         if not self._current(session, 'mpc', observed, valid_until, now, monotonic_now):
             return False
         dt = observed - self.last_observed
@@ -72,15 +73,18 @@ class Dexbot2Execution:
             low, high = self.profile.limits[name]
             position = self.reference[name] + min(speed, max(-speed, velocity)) * dt
             reference[name] = min(high, max(low, position))
-        self._submit(reference, observed, monotonic_now)
+        self._submit(reference, observed, monotonic_now, base_velocity)
         return True
 
-    def _submit(self, reference, observed, monotonic_now):
+    def _submit(self, reference, observed, monotonic_now, base_velocity=None):
         for name, position in reference.items():
             low, high = self.profile.limits[name]
             if not math.isfinite(position) or not low <= position <= high:
                 raise ValueError('DEXBOT2_TARGET_LIMIT:' + name)
-        self.publish(reference)
+        if base_velocity is None:
+            self.publish(reference)
+        else:
+            self.publish_mobile(reference, base_velocity)
         self.reference = reference
         self.last_observed = observed
         self.last_progress = monotonic_now

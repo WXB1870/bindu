@@ -6,10 +6,13 @@ import math
 import os
 from pathlib import Path
 import signal
+import socket
+import struct
 import time
 
 import rclpy
-from geometry_msgs.msg import Transform, Vector3Stamped
+from geometry_msgs.msg import Transform, Twist, Vector3Stamped
+from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import JointState
@@ -24,13 +27,22 @@ from soem_shm_control.msg import RobotCommand
 class Probe(Node):
     topic = '/robot/joint_position_command'
 
-    def __init__(self, right_arm_pdo=False, online_reference=False, compliance=False):
+    def __init__(self, right_arm_pdo=False, online_reference=False, compliance=False, tracer=False):
         super().__init__('dexbot2_csp_graph_probe')
         self.state, self.packets, self.positions = {}, [], []
         self.mode_seen = []
         self.first_csp = None
         self.pdo = []
-        self.online_reference = online_reference or compliance
+        self.online_reference = online_reference or compliance or tracer
+        self.tracer = tracer
+        if tracer:
+            self.odom_pub = self.create_publisher(Odometry, '/odom', 5)
+            self.create_subscription(Twist, '/cmd_vel', self.on_base_command, 5)
+            self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_NONBLOCK)
+            self.base_pose = [1., -.3, .35]
+            self.base_commands = []
+            self.base_tick = time.monotonic()
+            self.can_feedback = True
         self.compliance = compliance
         self.offsets = []
         if compliance:
@@ -67,8 +79,35 @@ class Probe(Node):
         if not self.mode_seen or self.mode_seen[-1] != key:
             self.mode_seen.append(key)
 
+    def on_base_command(self, cmd):
+        self.base_commands.append((time.monotonic(), cmd.linear.x, cmd.angular.z))
+
+    def emit_base(self, now):
+        dt = now - self.base_tick
+        self.base_tick = now
+        last = self.base_commands[-1] if self.base_commands else (0., 0., 0.)
+        v, w = last[1:] if now - last[0] < .5 else (0., 0.)
+        x, y, yaw = self.base_pose
+        self.base_pose = [x + v*math.cos(yaw)*dt, y + v*math.sin(yaw)*dt, yaw + w*dt]
+        msg = Odometry()
+        msg.header.frame_id, msg.child_frame_id = 'odom', 'base_link'
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.pose.pose.position.x, msg.pose.pose.position.y = self.base_pose[:2]
+        msg.pose.pose.orientation.z = math.sin(self.base_pose[2] / 2)
+        msg.pose.pose.orientation.w = math.cos(self.base_pose[2] / 2)
+        msg.twist.twist.linear.x, msg.twist.twist.angular.z = v, w
+        self.odom_pub.publish(msg)
+        if self.can_feedback:
+            data = struct.pack('>hh4x', round(v*1000), round(w*1000))
+            try:
+                self.socket.sendto(struct.pack('=IB3x8s', 0x221, 8, data), os.environ['DEXBOT2_FIXTURE_CAN'])
+            except (BlockingIOError, FileNotFoundError):
+                pass
+
     def emit(self):
         now = time.monotonic()
+        if self.tracer:
+            self.emit_base(now)
         if self.reference is not None and now >= self.next_reference_at:
             self.reference.header.stamp = self.get_clock().now().to_msg()
             if self.compliance:
@@ -145,13 +184,19 @@ class Probe(Node):
         data = model.createData()
         pin.framesForwardKinematics(model, data, angles)
         pose = data.oMf[model.getFrameId('right_hand')]
-        xyz = pose.translation + [0., .002, -.0035]
+        if self.tracer:
+            x, y, yaw = self.base_pose
+            mount = pin.rpy.rpyToMatrix(np.array([0., 0., yaw + np.pi/2]))
+            pose = pin.SE3(mount, np.array([x, y, 0.])) * pose
+            xyz = pose.translation + [.015, .009, -.004]
+        else:
+            xyz = pose.translation + [0., .002, -.0035]
         rot = pin.Quaternion(pose.rotation).coeffs()
         target = Transform()
         target.translation.x, target.translation.y, target.translation.z = map(float, xyz)
         target.rotation.x, target.rotation.y, target.rotation.z, target.rotation.w = map(float, rot)
         msg = MultiDOFJointTrajectory()
-        msg.header.frame_id = robot.base_frame
+        msg.header.frame_id = "odom" if self.tracer else robot.base_frame
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.joint_names = ['right_hand']
         for offset in (0, 250_000_000, 500_000_000):
@@ -207,6 +252,10 @@ class Probe(Node):
                    5., 'MPC changes measured right arm')
         assert abs(self.positions[-1][14] + .2) < 1e-10
         assert self.count_publishers(self.topic) == 1
+        if self.tracer:
+            self.until(lambda: any(abs(v) > .001 or abs(w) > .001 for _, v, w in self.base_commands),
+                       3., 'MPC sends Tracer velocity')
+            assert all(abs(v)+.26*abs(w) <= .1+1e-8 for _, v, w in self.base_commands)
         if self.compliance:
             self.until(lambda: any(offset.y > .0001 for offset in self.offsets), 5., 'bounded load correction')
             assert max(math.hypot(v.x, v.y, v.z) for v in self.offsets) <= .002000001
@@ -214,6 +263,10 @@ class Probe(Node):
         self.request('teleop')
         self.until(lambda: self.at('active', 'teleop', 3), 8., 'teleop regained exit')
         self.reference = None
+        if self.tracer:
+            assert self.state['base_phase'] == 'stopped'
+            assert self.base_commands[-1][1:] == (0., 0.)
+            assert not self.count_publishers('/cmd_vel')
         assert ('stopping', 'teleop', 2) in self.mode_seen
         self.request('cancel')
         self.until(lambda: self.at('holding') and self.state.get('requested') is None, 6., 'cancel holds CSP')
@@ -228,11 +281,16 @@ class Probe(Node):
             self.reference = self.measured_reference()
             self.offsets.clear()
             self.until(lambda: self.at('active', 'mpc', 4), 35., 'next local RT session with online reference')
+            self.active_mobile_sent = self.state['sent']
             if self.compliance:
                 self.until(lambda: bool(self.offsets), 2., 'new compliance session')
                 assert (self.offsets[0].x, self.offsets[0].y, self.offsets[0].z) == (0., 0., 0.)
                 self.until(lambda: any(offset.y > .0001 for offset in self.offsets), 5., 'reacquired load')
                 os.kill(fixture_pid, signal.SIGUSR2)
+            elif self.tracer:
+                self.until(lambda: self.state.get('sent', 0) >= self.active_mobile_sent+3, 2.,
+                           'next combined output established')
+                self.can_feedback = False
             else:
                 self.reference = None
         else:
@@ -242,8 +300,18 @@ class Probe(Node):
         self.until(lambda: self.at('fault') and not self.count_publishers(self.topic)
                    and self.state.get('rt_state') == 1, 5., 'source loss stops wire output')
         if self.online_reference:
-            reason = 'DEXBOT2_COMPLIANCE_FEEDBACK_LOST' if self.compliance else 'DEXBOT2_MPC_REFERENCE_EXPIRED'
+            if self.tracer:
+                reason = 'DEXBOT2_TRACER_FEEDBACK_LOST'
+            elif self.compliance:
+                reason = 'DEXBOT2_COMPLIANCE_FEEDBACK_LOST'
+            else:
+                reason = 'DEXBOT2_MPC_REFERENCE_EXPIRED'
             assert self.state['reason'] == reason, self.state
+        if self.tracer:
+            assert not self.count_publishers('/cmd_vel')
+            self.until(lambda: self.state.get('base_phase') == 'unconfirmed', 6.,
+                       'ROS odometry alone cannot confirm Tracer stop')
+            self.socket.close()
         self.request('prepare', success=False)
         assert all(len(q) == 48 and math.isfinite(q[14]) for _, q in self.packets)
         print('PASS', dict(command_packets=len(self.packets), feedback_samples=len(self.positions),
@@ -256,6 +324,7 @@ def main():
     parser.add_argument('--right-arm-pdo', action='store_true')
     parser.add_argument('--online-reference', action='store_true')
     parser.add_argument('--compliance', action='store_true')
+    parser.add_argument('--tracer', action='store_true')
     args = parser.parse_args()
     name = Path(os.readlink(f'/proc/{args.fixture_pid}/exe')).name
     if (name != 'dexbot2_csp_fixture' or os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') != 'LOCALHOST' or
@@ -263,7 +332,7 @@ def main():
         raise SystemExit('Only run this test with the no-hardware CSP fixture in an isolated ROS domain')
     rclpy.init()
     probe = Probe(right_arm_pdo=args.right_arm_pdo, online_reference=args.online_reference,
-                  compliance=args.compliance)
+                  compliance=args.compliance, tracer=args.tracer)
     try:
         probe.run(args.fixture_pid)
         if args.right_arm_pdo:

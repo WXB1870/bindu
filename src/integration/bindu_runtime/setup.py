@@ -5,7 +5,7 @@ from pathlib import Path
 # Preserve the source hierarchy in package share; test fixtures stay in tests/.
 config_files = sorted(Path('config').rglob('*.json')) + sorted(Path('config').rglob('*.yaml'))
 dexbot2_config = Path('config/robots/wheel_gen2')
-config_files += [dexbot2_config/'mpc_fixed_base_sim.info', dexbot2_config/'mpc_wrist_probe_sim.txt']
+config_files += [dexbot2_config/name for name in ('mpc_fixed_base_sim.info', 'mpc_tracer.info', 'mpc_wrist_probe_sim.txt')]
 config_data = [(f'share/bindu_runtime/{folder}', [str(p) for p in config_files if p.parent == folder])
                for folder in sorted({p.parent for p in config_files})]
 

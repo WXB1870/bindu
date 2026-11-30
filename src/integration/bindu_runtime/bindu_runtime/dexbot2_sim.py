@@ -10,7 +10,7 @@ from std_srvs.srv import SetBool
 
 from .common import seconds, spin
 from .dexbot2_node import Dexbot2Node
-from .dexbot2_sources import Dexbot2FixedBaseMpc
+from .dexbot2_sources import Dexbot2Mpc
 
 class Dexbot2Simulation(Dexbot2Node):
     def __init__(self):
@@ -46,7 +46,7 @@ class Dexbot2Simulation(Dexbot2Node):
             raise ValueError('Configure the OCS2 fixed-arm bridge and the selected URDF')
 
     def _make_mpc(self, feedback):
-        return Dexbot2FixedBaseMpc(self.command, self.execution.arm_names, self.robot.profile.limits)
+        return Dexbot2Mpc(self.command, self.execution.arm_names, self.robot.profile.limits)
 
     def _request_source(self, mode):
         requested = None if mode == 'cancel' else mode

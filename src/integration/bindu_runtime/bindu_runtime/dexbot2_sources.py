@@ -126,13 +126,15 @@ class Dexbot2MpcReference:
         return tuple(continuous)
 
 
-class Dexbot2FixedBaseMpc:
+class Dexbot2Mpc:
     """One outstanding OCS2 solve using measured q and a Cartesian horizon."""
 
     def __init__(self, command, arm_names, model_joints, *, context=None, reference=None, anchor=None,
-                 compliance=None):
-        if len(command) != 8 or command[5] != 'fixed-arm':
-            raise ValueError('DEXBOT2_MPC_REQUIRES_FIXED_ARM_BRIDGE')
+                 compliance=None, tracer=None):
+        self.tracer = tracer
+        mode = 'fixed-arm' if tracer is None else 'diffdrive'
+        if len(command) != 8 or command[5] != mode:
+            raise ValueError('DEXBOT2_MPC_BRIDGE_MODE')
         self.reference = reference
         self.compliance = compliance
         self.anchor = anchor
@@ -151,7 +153,8 @@ class Dexbot2FixedBaseMpc:
         self.last_requested = 0.
 
     @classmethod
-    def from_measured(cls, bridge, task, robot, measured, displacement, *, reference=None, compliance=None):
+    def from_measured(cls, bridge, task, robot, measured, displacement, *, reference=None, compliance=None,
+                      tracer=None, base=None):
         import numpy as np
         import pinocchio as pin
 
@@ -178,6 +181,19 @@ class Dexbot2FixedBaseMpc:
         state = model.createData()
         pin.framesForwardKinematics(model, state, q)
         pose = state.oMf[model.getFrameId(RIGHT_WRIST_FRAME)]
+        mode, track, speed = 'fixed-arm', 1., 1.
+        if tracer is not None:
+            mode, track, speed = 'diffdrive', tracer.track, tracer.wheel_cap
+            root = tree.getroot()
+            ET.SubElement(root, 'link', name='s600_drive_base')
+            mount = ET.SubElement(root, 'joint', name='s600_cad_mount', type='fixed')
+            ET.SubElement(mount, 'parent', link='s600_drive_base')
+            ET.SubElement(mount, 'child', link=robot.base_frame)
+            ET.SubElement(mount, 'origin', xyz='0 0 0', rpy=f'0 0 {tracer.cad_yaw}')
+            x, y, yaw = base.pose
+            origin = pin.SE3(pin.rpy.rpyToMatrix(np.array([0., 0., yaw + tracer.cad_yaw])),
+                             np.array([x, y, 0.]))
+            pose = origin * pose
         quaternion = pin.Quaternion(pose.rotation).coeffs()
         final = pose.translation + np.asarray(displacement)
         rows = [(0., pose.translation), (.5, final), (3., final)]
@@ -189,9 +205,9 @@ class Dexbot2FixedBaseMpc:
             (path/'reference.txt').write_text(''.join(
                 ' '.join(map(str, [t, *xyz, *quaternion])) + '\n' for t, xyz in rows))
             args = [bridge, task, str(path/'captured.urdf'), str(path/'codegen'),
-                    str(path/'reference.txt'), 'fixed-arm', '1', '1']
+                    str(path/'reference.txt'), mode, str(track), str(speed)]
             source = cls(args, robot.active_joints, robot.active_joints, context=context,
-                         reference=reference, anchor=(*pose.translation, *quaternion), compliance=compliance)
+                         reference=reference, anchor=(*pose.translation, *quaternion), compliance=compliance, tracer=tracer)
         except BaseException:
             directory.cleanup()
             raise
@@ -231,15 +247,20 @@ class Dexbot2FixedBaseMpc:
         if self.reference is not None and (reference is None or now >= reference.expires):
             raise ValueError('DEXBOT2_MPC_REFERENCE_EXPIRED')
         load = self.compliance.measure(feedback, now) if self.compliance is not None else None
+        base = self.tracer.latest(now) if self.tracer is not None else None
+        if self.tracer is not None and base is None:
+            raise ValueError('DEXBOT2_TRACER_FEEDBACK_LOST')
         if self.pending is not None:
             reply = self._read()
             if reply is None:
                 return
-            if reply[0:1] != ['input'] or len(reply) != 10 + len(self.names):
+            joint_start = 10 if base is None else 12
+            if reply[0:1] != ['input'] or len(reply) != joint_start + len(self.names):
                 raise RuntimeError('DEXBOT2_MPC_SOLVE:' + ' '.join(reply))
-            if tuple(map(float, reply[1:3])) != (0., 0.):
+            if base is None and tuple(map(float, reply[1:3])) != (0., 0.):
                 raise ValueError('DEXBOT2_MPC_BASE_MOVEMENT')
-            speeds = dict(zip(self.names, map(float, reply[10:])))
+            velocity = None if base is None else tuple(map(float, reply[10:12]))
+            speeds = dict(zip(self.names, map(float, reply[joint_start:])))
             if any(not math.isfinite(value) for value in speeds.values()):
                 raise ValueError('DEXBOT2_MPC_NONFINITE')
             if any(abs(speeds[name]) > 1e-8 for name in set(speeds) - self.arm_names):
@@ -247,16 +268,20 @@ class Dexbot2FixedBaseMpc:
             observed, deadline = self.pending
             self.pending = None
             execution.submit_mpc(execution.session, {name: speeds[name] for name in execution.arm_names},
-                                 observed, deadline, now, monotonic_now)
+                                 observed, deadline, now, monotonic_now, base_velocity=velocity)
 
         if feedback.stamp > max(execution.started_at, self.last_requested):
             tolerance = execution.profile.feedback_tolerances['joint_position']
             if any(abs(feedback.positions[name] - q) > tolerance
                    for name, q in self.context.items() if name not in self.names):
                 raise ValueError('DEXBOT2_MPC_FIXED_JOINTS_MISMATCH')
-            values = [feedback.stamp - execution.started_at,
-                      *(feedback.positions[name] for name in self.names)]
+            values = [feedback.stamp - execution.started_at]
             deadline = feedback.stamp + execution.profile.max_tick_gap
+            if base is not None:
+                values.extend(base.pose)
+                deadline = min(deadline, base.stamp + execution.profile.max_tick_gap,
+                               base.can_stamp + execution.profile.max_tick_gap)
+            values.extend(feedback.positions[name] for name in self.names)
             if reference is not None:
                 if self.first_reference is None:
                     self.first_reference = reference

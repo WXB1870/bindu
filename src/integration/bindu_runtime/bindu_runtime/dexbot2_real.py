@@ -11,12 +11,13 @@ from bindu_hardware.dexbot2 import Dexbot2RtObserver
 from .common import seconds, spin
 from .dexbot2_real_session import Dexbot2RealSession
 from .dexbot2_node import Dexbot2Node
-from .dexbot2_sources import Dexbot2FixedBaseMpc, Dexbot2MpcReference
+from .dexbot2_sources import Dexbot2Mpc, Dexbot2MpcReference
+from .dexbot2_tracer import Dexbot2Tracer
 
 
 class Dexbot2Real(Dexbot2Node):
-    def __init__(self, compliance_factory=None):
-        super().__init__('real')
+    def __init__(self, compliance_factory=None, *, tracer_factory=Dexbot2Tracer):
+        super().__init__('real', publish_mobile=self._publish_mobile)
         readonly = ParameterDescriptor(read_only=True)
         self.enabled = self.declare_parameter('command_enabled', False, descriptor=readonly).value
         gains = self.declare_parameter('arm_kp_raw', [0], descriptor=readonly).value
@@ -26,7 +27,9 @@ class Dexbot2Real(Dexbot2Node):
         self.displacement = self.declare_parameter(
             'right_wrist_displacement_m', [0., 0., 0.], descriptor=readonly).value
         self.ocs2_bridge = self.declare_parameter('ocs2_bridge', '', descriptor=readonly).value
-        task = str(self.robot.path.parent / 'mpc_fixed_base_sim.info')
+        mobile = self.declare_parameter('tracer_enabled', False, descriptor=readonly).value
+        task_file = 'mpc_tracer.info' if mobile else 'mpc_fixed_base_sim.info'
+        task = str(self.robot.path.parent / task_file)
         self.mpc_task = self.declare_parameter('mpc_task', task, descriptor=readonly).value
         self.reference_topic = self.declare_parameter('mpc_reference_topic', '', descriptor=readonly).value
         self.mpc_reference = None
@@ -38,9 +41,12 @@ class Dexbot2Real(Dexbot2Node):
         self.observer = Dexbot2RtObserver(self.device)
         self.real_session = Dexbot2RealSession(
             self.robot.profile, self.device, self.gains, self._send, self._drop_publisher)
+        if (compliance_factory is not None or mobile) and not self.reference_topic:
+            raise ValueError('DEXBOT2_REQUIRES_ONLINE_MPC_REFERENCE')
+        if mobile and compliance_factory is not None:
+            raise ValueError('DEXBOT2_COMPLIANCE_BUNDLE_REQUIRES_FIXED_BASE')
         self.compliance = compliance_factory(self) if compliance_factory is not None else None
-        if self.compliance is not None and not self.reference_topic:
-            raise ValueError('DEXBOT2_COMPLIANCE_REQUIRES_ONLINE_MPC')
+        self.base = tracer_factory(self) if mobile else None
         self.create_service(Trigger, '~/prepare', self._prepare)
         self.create_service(Trigger, '~/release', lambda request, reply: self._select('release', reply))
 
@@ -53,7 +59,8 @@ class Dexbot2Real(Dexbot2Node):
             return
         self.reference_after = stamp
         try:
-            self.mpc_reference = Dexbot2MpcReference.from_trajectory(stamp, msg, self.robot.base_frame)
+            frame = self.robot.base_frame if self.base is None else self.base.odom_frame
+            self.mpc_reference = Dexbot2MpcReference.from_trajectory(stamp, msg, frame)
         except ValueError as exc:
             self.mpc_reference = None
             if self.phase == 'active':
@@ -80,6 +87,8 @@ class Dexbot2Real(Dexbot2Node):
         mono = time.monotonic()
         sample = self.observer.latest(mono)
         try:
+            if self.base is not None and self.base.phase not in ('idle', 'stopped'):
+                raise ValueError('DEXBOT2_TRACER_STOP_UNCONFIRMED')
             if self.count_publishers(self.command_topic):
                 raise ValueError('DEXBOT2_EXISTING_COMMAND_PUBLISHER')
             status_sources = self.get_publishers_info_by_topic(self.status_topic)
@@ -107,11 +116,13 @@ class Dexbot2Real(Dexbot2Node):
         if requested == self.requested and not release and (
                 requested or session.phase in ('idle', 'holding', 'fault', 'releasing')):
             return
+        now, mono = self._now(), time.monotonic()
+        if self.base is not None:
+            self.base.stop(now, mono)
         self.requested = requested
-        self.mpc_reference, self.reference_after = None, self._now()
+        self.mpc_reference, self.reference_after = None, now
         self.execution.end()
         self._clear_mpc()
-        mono = time.monotonic()
         try:
             session.request_stop(self.observer.latest(mono), mono, release=release)
         except ValueError as exc:
@@ -126,7 +137,14 @@ class Dexbot2Real(Dexbot2Node):
     def _publish_target(self, reference):
         self.real_session.publish_target(reference, self.observer.sample)
 
+    def _publish_mobile(self, reference, velocity):
+        msg = self.base.command(velocity)
+        self._publish_target(reference)
+        self.base.pub.publish(msg)
+
     def _abort(self, reason):
+        if self.base is not None:
+            self.base.stop(self._now(), time.monotonic(), fault=True)
         super()._abort(reason)
         self.real_session.phase = self.phase = 'fault'
 
@@ -135,35 +153,61 @@ class Dexbot2Real(Dexbot2Node):
             raise ValueError('DEXBOT2_CONFIGURE_OCS2_BRIDGE_AND_TASK')
 
     def _ready(self, now, feedback):
+        base = None
+        if self.base is not None and self.requested == 'mpc':
+            base = self.base.latest(now)
+            if not self.base.still(base):
+                return False
+            if self.mpc is None:
+                self.mpc = self._make_mpc(feedback, base=base)
         ready = super()._ready(now, feedback)
-        if self.requested == 'mpc' and self.reference_topic:
-            return (ready and self.mpc_reference is not None and now < self.mpc_reference.expires and
-                    (self.compliance is None or self.compliance.ready(feedback, now)))
-        return ready
+        if self.requested != 'mpc' or not self.reference_topic:
+            return ready
+        if (not ready or self.mpc_reference is None or now >= self.mpc_reference.expires or
+                (self.compliance is not None and not self.compliance.ready(feedback, now))):
+            return False
+        if self.base is not None:
+            if self.base.pub is None:
+                self.base.open(base)
+            return self.base.ready()
+        return True
 
     def _clear_mpc(self):
         super()._clear_mpc()
         if self.compliance is not None:
             self.compliance.reset()
 
-    def _make_mpc(self, feedback):
+    def _make_mpc(self, feedback, *, base=None):
         reference = (lambda: self.mpc_reference) if self.reference_topic else None
-        return Dexbot2FixedBaseMpc.from_measured(
+        return Dexbot2Mpc.from_measured(
             self.ocs2_bridge, self.mpc_task, self.robot, feedback.positions, self.displacement,
-            reference=reference, compliance=self.compliance)
+            reference=reference, compliance=self.compliance, tracer=self.base, base=base)
 
     def _advance(self, feedback, now, monotonic_now):
+        if self.base is not None:
+            self.base.step_stop(now, monotonic_now)
+            if self.base.phase == 'unconfirmed' and self.phase != 'fault':
+                self._abort('DEXBOT2_TRACER_STOP_UNCONFIRMED')
         previous = self.real_session.phase
         self.real_session.step(feedback, monotonic_now)
         self.phase = self.real_session.phase
         if previous != self.phase:
             self.reason = {'idle': 'RT_RELEASE_CONFIRMED', 'fault': 'RT_RELEASE_ENDED_IN_FAULT',
                            'holding': 'RT_CSP_HOLD_OBSERVED'}.get(self.phase, self.reason)
-        if self.phase == 'holding' and self.requested and self._ready(now, feedback):
+        base_stopping = self.base is not None and self.base.phase == 'stopping'
+        if self.phase == 'holding' and self.requested and not base_stopping and self._ready(now, feedback):
             self._begin_source(feedback, now, monotonic_now)
             self.real_session.phase = self.phase
         elif self.phase == 'active':
             self._advance_source(feedback, now, monotonic_now)
+
+    def _device_report(self):
+        return {'base_phase': self.base.phase} if self.base is not None else {}
+
+    def destroy_node(self):
+        if self.base is not None:
+            self.base.close()
+        return super().destroy_node()
 
 
 def main():

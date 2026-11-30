@@ -21,7 +21,7 @@ from .robot_setup import RobotSetup
 
 
 class Dexbot2Node(Node):
-    def __init__(self, runtime_mode):
+    def __init__(self, runtime_mode, *, publish_mobile=None):
         self.runtime_mode = runtime_mode
         super().__init__('dexbot2_' + ('real' if runtime_mode == 'real' else 'sim'))
         from soem_shm_control.msg import RobotCommand
@@ -33,7 +33,7 @@ class Dexbot2Node(Node):
                                               descriptor=ParameterDescriptor(read_only=True)).value
         self.robot = RobotSetup.load(robot_config)
         self.device = Dexbot2Device(json.loads(self.robot.position_mapping.read_text()), self.robot.active_joints)
-        self.execution = Dexbot2Execution(self.robot.profile, self._publish_target)
+        self.execution = Dexbot2Execution(self.robot.profile, self._publish_target, publish_mobile=publish_mobile)
         namespace = '/robot' if runtime_mode == 'real' else '/dexbot2_sim'
         self.command_topic = namespace + '/joint_position_command'
         self.status_topic = namespace + '/shm_status'
@@ -172,9 +172,13 @@ class Dexbot2Node(Node):
                       accepted=status.accepted if status else None,
                       upstream_sample=status.upstream_sample if status else None,
                       write_enable=status.write_enable if status else None)
+        report.update(self._device_report())
         if report != self.report:
             self.state_pub.publish(String(data=json.dumps(report)))
             self.report = report
+
+    def _device_report(self):
+        return {}
 
     def destroy_node(self):
         self.execution.end()
