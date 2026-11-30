@@ -261,6 +261,7 @@ class Dexbot2Mpc:
         os.set_blocking(self.process.stdin.fileno(), False)
         os.set_blocking(self.process.stdout.fileno(), False)
         self.buffer = b''
+        self.unsent = b''
         self.names = ()
         self.pending = None
         self.last_requested = 0.
@@ -363,6 +364,15 @@ class Dexbot2Mpc:
         self.names = tuple(names)
         return True
 
+    def _write_request(self, now):
+        if now >= self.pending[1]:
+            raise TimeoutError('DEXBOT2_MPC_REQUEST_EXPIRED')
+        try:
+            count = os.write(self.process.stdin.fileno(), self.unsent)
+        except BlockingIOError:
+            return
+        self.unsent = self.unsent[count:]
+
     def tick(self, execution, feedback, now, monotonic_now):
         reference = self.reference() if self.reference is not None else None
         if self.reference is not None and (reference is None or now >= reference.expires):
@@ -371,6 +381,9 @@ class Dexbot2Mpc:
         if self.tracer is not None and base is None:
             raise ValueError('DEXBOT2_TRACER_FEEDBACK_LOST')
         load = self.compliance.measure(feedback, now) if self.compliance is not None else None
+        if self.unsent:
+            self._write_request(now)
+            return
         if self.pending is not None:
             reply = self._read()
             if reply is None:
@@ -422,11 +435,10 @@ class Dexbot2Mpc:
                     rows = gated_motion_rows(rows, posture, gates, weight)
                 values.extend((len(rows), *(value for row in rows for value in row)))
                 deadline = min(deadline, reference.expires)
-            line = (' '.join(map(str, values)) + '\n').encode()
-            if os.write(self.process.stdin.fileno(), line) != len(line):
-                raise OSError('DEXBOT2_MPC_PARTIAL_REQUEST')
+            self.unsent = (' '.join(map(str, values)) + '\n').encode()
             self.pending = feedback.stamp, deadline, reference.stamp if reference is not None else None
             self.last_requested = feedback.stamp
+            self._write_request(now)
 
     def close(self):
         if self.process.poll() is None:
