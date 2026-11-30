@@ -4,13 +4,14 @@ import time
 
 from rcl_interfaces.msg import ParameterDescriptor
 from std_srvs.srv import Trigger
+from trajectory_msgs.msg import MultiDOFJointTrajectory
 
 from bindu_hardware.dexbot2 import Dexbot2RtObserver
 
-from .common import spin
+from .common import seconds, spin
 from .dexbot2_real_session import Dexbot2RealSession
 from .dexbot2_node import Dexbot2Node
-from .dexbot2_sources import Dexbot2FixedBaseMpc
+from .dexbot2_sources import Dexbot2FixedBaseMpc, Dexbot2MpcReference
 
 
 class Dexbot2Real(Dexbot2Node):
@@ -27,6 +28,11 @@ class Dexbot2Real(Dexbot2Node):
         self.ocs2_bridge = self.declare_parameter('ocs2_bridge', '', descriptor=readonly).value
         task = str(self.robot.path.parent / 'mpc_fixed_base_sim.info')
         self.mpc_task = self.declare_parameter('mpc_task', task, descriptor=readonly).value
+        self.reference_topic = self.declare_parameter('mpc_reference_topic', '', descriptor=readonly).value
+        self.mpc_reference = None
+        self.reference_after = 0.
+        if self.reference_topic:
+            self.create_subscription(MultiDOFJointTrajectory, self.reference_topic, self._on_mpc_reference, 1)
         if self.ocs2_bridge:
             import pinocchio  # Load native dependencies before opening a command endpoint.
         self.observer = Dexbot2RtObserver(self.device)
@@ -34,6 +40,23 @@ class Dexbot2Real(Dexbot2Node):
             self.robot.profile, self.device, self.gains, self._send, self._drop_publisher)
         self.create_service(Trigger, '~/prepare', self._prepare)
         self.create_service(Trigger, '~/release', lambda request, reply: self._select('release', reply))
+
+    def _on_mpc_reference(self, msg):
+        if self.requested != 'mpc':
+            return
+        stamp = seconds(msg.header.stamp)
+        now = self._now()
+        if not self.reference_after < stamp <= now:
+            return
+        self.reference_after = stamp
+        try:
+            self.mpc_reference = Dexbot2MpcReference.from_trajectory(stamp, msg, self.robot.base_frame)
+        except ValueError as exc:
+            self.mpc_reference = None
+            if self.phase == 'active':
+                self._abort(str(exc))
+            else:
+                self.reason = str(exc)
 
     def _observe_status(self, msg):
         try:
@@ -82,6 +105,7 @@ class Dexbot2Real(Dexbot2Node):
                 requested or session.phase in ('idle', 'holding', 'fault', 'releasing')):
             return
         self.requested = requested
+        self.mpc_reference, self.reference_after = None, self._now()
         self.execution.end()
         self._clear_mpc()
         mono = time.monotonic()
@@ -107,9 +131,16 @@ class Dexbot2Real(Dexbot2Node):
         if not os.access(self.ocs2_bridge, os.X_OK) or not os.path.isfile(self.mpc_task):
             raise ValueError('DEXBOT2_CONFIGURE_OCS2_BRIDGE_AND_TASK')
 
+    def _ready(self, now, feedback):
+        ready = super()._ready(now, feedback)
+        if self.requested == 'mpc' and self.reference_topic:
+            return ready and self.mpc_reference is not None and now < self.mpc_reference.expires
+        return ready
+
     def _make_mpc(self, feedback):
+        reference = (lambda: self.mpc_reference) if self.reference_topic else None
         return Dexbot2FixedBaseMpc.from_measured(
-            self.ocs2_bridge, self.mpc_task, self.robot, feedback.positions, self.displacement)
+            self.ocs2_bridge, self.mpc_task, self.robot, feedback.positions, self.displacement, reference=reference)
 
     def _advance(self, feedback, now, monotonic_now):
         previous = self.real_session.phase

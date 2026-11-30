@@ -8,11 +8,13 @@ import signal
 import time
 
 import rclpy
+from geometry_msgs.msg import Transform
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
+from trajectory_msgs.msg import MultiDOFJointTrajectory, MultiDOFJointTrajectoryPoint
 
 from bindu_interfaces.msg import VRInput
 from soem_shm_control.msg import RobotCommand
@@ -21,12 +23,17 @@ from soem_shm_control.msg import RobotCommand
 class Probe(Node):
     topic = '/robot/joint_position_command'
 
-    def __init__(self, right_arm_pdo=False):
+    def __init__(self, right_arm_pdo=False, online_reference=False):
         super().__init__('dexbot2_csp_graph_probe')
         self.state, self.packets, self.positions = {}, [], []
         self.mode_seen = []
         self.first_csp = None
         self.pdo = []
+        self.online_reference = online_reference
+        self.reference = None
+        self.next_reference_at = 0.
+        if online_reference:
+            self.reference_pub = self.create_publisher(MultiDOFJointTrajectory, 'mpc/reference', 1)
         if right_arm_pdo:
             from soem_shm_control.msg import RightArmPdo
 
@@ -55,9 +62,13 @@ class Probe(Node):
             self.mode_seen.append(key)
 
     def emit(self):
+        now = time.monotonic()
+        if self.reference is not None and now >= self.next_reference_at:
+            self.reference.header.stamp = self.get_clock().now().to_msg()
+            self.reference_pub.publish(self.reference)
+            self.next_reference_at = now + .10
         if not self.feed:
             return
-        now = time.monotonic()
         self.seq += 1
         for side in ('left', 'right'):
             grip = side == 'left' and self.engage is not None and now >= self.engage
@@ -108,6 +119,38 @@ class Probe(Node):
         modes = [mode for mode, _ in self.packets[before:]]
         assert modes and modes[0] == RobotCommand.ZERO_FORCE and RobotCommand.DRIVE_CSP in modes, modes
 
+    def measured_reference(self):
+        import numpy as np
+        import pinocchio as pin
+        from bindu_contracts.resources import package_share
+        from bindu_hardware.dexbot2 import Dexbot2Device
+        from bindu_runtime.robot_setup import RobotSetup
+
+        robot = RobotSetup.load(package_share('bindu_runtime') / 'config/robots/wheel_gen2/robot_wheel_gen2.json')
+        device = Dexbot2Device(json.loads(robot.position_mapping.read_text()), robot.active_joints)
+        q = device.model_positions(dict(zip(device.mapping.channels, self.positions[-1])))
+        model = pin.buildModelFromUrdf(str(robot.urdf))
+        angles = np.zeros(model.nq)
+        for name, angle in q.items():
+            angles[model.joints[model.getJointId(name)].idx_q] = angle
+        data = model.createData()
+        pin.framesForwardKinematics(model, data, angles)
+        pose = data.oMf[model.getFrameId('right_hand')]
+        xyz = pose.translation + [0., .002, -.0035]
+        rot = pin.Quaternion(pose.rotation).coeffs()
+        target = Transform()
+        target.translation.x, target.translation.y, target.translation.z = map(float, xyz)
+        target.rotation.x, target.rotation.y, target.rotation.z, target.rotation.w = map(float, rot)
+        msg = MultiDOFJointTrajectory()
+        msg.header.frame_id = robot.base_frame
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.joint_names = ['right_hand']
+        for offset in (0, 250_000_000, 500_000_000):
+            point = MultiDOFJointTrajectoryPoint(transforms=[target])
+            point.time_from_start.nanosec = offset
+            msg.points.append(point)
+        return msg
+
     def check_right_arm_pdo(self):
         assert self.pdo, 'no right-arm samples at the Orin DDS subscriber'
         assert any(msg.valid_mask == 0x7e for msg in self.pdo)
@@ -135,7 +178,18 @@ class Probe(Node):
                    6., 'teleop changes arm targets')
         self.engage = None
 
+        # A packet captured before selection must have no effect in the new session.
+        if self.online_reference:
+            stale = self.measured_reference()
+            stale.header.frame_id = 'wrong_frame'
         self.request('mpc')
+        if self.online_reference:
+            self.until(lambda: self.at('holding', 'mpc', 1), 6., 'holding before online reference')
+            self.reference_pub.publish(stale)
+            before = len(self.positions)
+            self.until(lambda: len(self.positions) > before+15, 2., 'old online reference ignored')
+            assert self.at('holding', 'mpc', 1) and self.state['reason'] == 'RT_CSP_HOLD_OBSERVED'
+            self.reference = self.measured_reference()
         self.until(lambda: self.at('active', 'mpc', 2), 35., 'MPC owns exit')
         assert ('stopping', 'mpc', 1) in self.mode_seen
         assert ('holding', 'mpc', 1) in self.mode_seen
@@ -147,6 +201,7 @@ class Probe(Node):
 
         self.request('teleop')
         self.until(lambda: self.at('active', 'teleop', 3), 8., 'teleop regained exit')
+        self.reference = None
         assert ('stopping', 'teleop', 2) in self.mode_seen
         self.request('cancel')
         self.until(lambda: self.at('holding') and self.state.get('requested') is None, 6., 'cancel holds CSP')
@@ -156,11 +211,19 @@ class Probe(Node):
         self.until(lambda: self.at('idle') and self.state.get('reason') == 'RT_RELEASE_CONFIRMED'
                    and not self.count_publishers(self.topic), 6., 'release acknowledged')
         self.prepare_and_arm(fixture_pid)
-        self.request('teleop')
-        self.until(lambda: self.at('active', 'teleop', 4), 8., 'next local RT session')
-        self.feed = False
+        if self.online_reference:
+            self.request('mpc')
+            self.reference = self.measured_reference()
+            self.until(lambda: self.at('active', 'mpc', 4), 35., 'next local RT session with online reference')
+            self.reference = None
+        else:
+            self.request('teleop')
+            self.until(lambda: self.at('active', 'teleop', 4), 8., 'next local RT session')
+            self.feed = False
         self.until(lambda: self.at('fault') and not self.count_publishers(self.topic)
                    and self.state.get('rt_state') == 1, 5., 'source loss stops wire output')
+        if self.online_reference:
+            assert self.state['reason'] == 'DEXBOT2_MPC_REFERENCE_EXPIRED', self.state
         self.request('prepare', success=False)
         assert all(len(q) == 48 and math.isfinite(q[14]) for _, q in self.packets)
         print('PASS', dict(command_packets=len(self.packets), feedback_samples=len(self.positions),
@@ -171,13 +234,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fixture-pid', required=True, type=int)
     parser.add_argument('--right-arm-pdo', action='store_true')
+    parser.add_argument('--online-reference', action='store_true')
     args = parser.parse_args()
     name = Path(os.readlink(f'/proc/{args.fixture_pid}/exe')).name
     if (name != 'dexbot2_csp_fixture' or os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') != 'LOCALHOST' or
             os.environ.get('ROS_DOMAIN_ID', '0') == '0'):
         raise SystemExit('Only run this test with the no-hardware CSP fixture in an isolated ROS domain')
     rclpy.init()
-    probe = Probe(right_arm_pdo=args.right_arm_pdo)
+    probe = Probe(right_arm_pdo=args.right_arm_pdo, online_reference=args.online_reference)
     try:
         probe.run(args.fixture_pid)
         if args.right_arm_pdo:

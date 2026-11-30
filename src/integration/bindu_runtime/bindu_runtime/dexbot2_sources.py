@@ -1,4 +1,5 @@
 """Dexbot-2 sources reuse Bindu VR/IK and the existing OCS2 stdio bridge."""
+from dataclasses import dataclass
 import math
 import os
 import subprocess
@@ -80,30 +81,75 @@ class Dexbot2Teleop:
             worker.close()
 
 
+RIGHT_WRIST_FRAME = 'right_hand'
+
+
+@dataclass(frozen=True)
+class Dexbot2MpcReference:
+    stamp: float
+    points: tuple
+
+    @property
+    def expires(self):
+        return self.stamp + self.points[-1][0]
+
+    @classmethod
+    def from_trajectory(cls, stamp, msg, base_frame):
+        if msg.header.frame_id != base_frame or tuple(msg.joint_names) != (RIGHT_WRIST_FRAME,):
+            raise ValueError('DEXBOT2_MPC_REFERENCE_FRAME')
+        if len(msg.points) < 2:
+            raise ValueError('DEXBOT2_MPC_REFERENCE_POINTS')
+        points = []
+        for point in msg.points:
+            offset = point.time_from_start.sec + point.time_from_start.nanosec * 1e-9
+            if len(point.transforms) != 1 or offset < 0 or (points and offset <= points[-1][0]):
+                raise ValueError('DEXBOT2_MPC_REFERENCE_POINTS')
+            transform = point.transforms[0]
+            xyz = transform.translation.x, transform.translation.y, transform.translation.z
+            quat = transform.rotation.x, transform.rotation.y, transform.rotation.z, transform.rotation.w
+            length = math.hypot(*quat)
+            if not length or not all(map(math.isfinite, (*xyz, length))):
+                raise ValueError('DEXBOT2_MPC_REFERENCE_POSE')
+            points.append((offset, *xyz, *(v / length for v in quat)))
+        return cls(stamp, tuple(points))
+
+    def solver_rows(self, origin, anchor=None):
+        shift = self.stamp - origin
+        rows = [(shift + point[0], *point[1:]) for point in self.points]
+        if anchor is not None:
+            rows = [(0., *anchor), *(row for row in rows if row[0] > 0)]
+        continuous = []
+        for row in rows:
+            if continuous and sum(a*b for a, b in zip(continuous[-1][-4:], row[-4:])) < 0:
+                row = (*row[:-4], *(-v for v in row[-4:]))
+            continuous.append(row)
+        return tuple(continuous)
+
+
 class Dexbot2FixedBaseMpc:
-    """One outstanding solve using measured q and a file of geometric references.
+    """One outstanding OCS2 solve using measured q and a Cartesian horizon."""
 
-    OCS2 fixed-arm stdout is 'ready <dof names>' then 'input 0 0 <pose> <dq>'.
-    The process is replaced between sessions, so MPC time and warm starts reset.
-    """
-
-    def __init__(self, command, arm_names, model_joints, *, context=None):
+    def __init__(self, command, arm_names, model_joints, *, context=None, reference=None, anchor=None):
         if len(command) != 8 or command[5] != 'fixed-arm':
             raise ValueError('DEXBOT2_MPC_REQUIRES_FIXED_ARM_BRIDGE')
+        self.reference = reference
+        self.anchor = anchor
+        self.first_reference = None
         self.arm_names = frozenset(arm_names)
         self.model_joints = frozenset(model_joints)
         self.context = dict.fromkeys(self.model_joints - self.arm_names, 0.) if context is None else context
         self.workdir = None
-        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        args = [*command, '--reference-updates'] if reference is not None else command
+        self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         os.set_blocking(self.process.stdin.fileno(), False)
         os.set_blocking(self.process.stdout.fileno(), False)
         self.buffer = b''
         self.names = ()
-        self.pending_stamp = None
+        self.pending = None
         self.last_requested = 0.
 
     @classmethod
-    def from_measured(cls, bridge, task, robot, measured, displacement):
+    def from_measured(cls, bridge, task, robot, measured, displacement, *, reference=None):
         import numpy as np
         import pinocchio as pin
 
@@ -129,7 +175,7 @@ class Dexbot2FixedBaseMpc:
             q[model.joints[model.getJointId(name)].idx_q] = position
         state = model.createData()
         pin.framesForwardKinematics(model, state, q)
-        pose = state.oMf[model.getFrameId('right_hand')]
+        pose = state.oMf[model.getFrameId(RIGHT_WRIST_FRAME)]
         quaternion = pin.Quaternion(pose.rotation).coeffs()
         final = pose.translation + np.asarray(displacement)
         rows = [(0., pose.translation), (.5, final), (3., final)]
@@ -142,7 +188,8 @@ class Dexbot2FixedBaseMpc:
                 ' '.join(map(str, [t, *xyz, *quaternion])) + '\n' for t, xyz in rows))
             args = [bridge, task, str(path/'captured.urdf'), str(path/'codegen'),
                     str(path/'reference.txt'), 'fixed-arm', '1', '1']
-            source = cls(args, robot.active_joints, robot.active_joints, context=context)
+            source = cls(args, robot.active_joints, robot.active_joints, context=context,
+                         reference=reference, anchor=(*pose.translation, *quaternion))
         except BaseException:
             directory.cleanup()
             raise
@@ -178,24 +225,26 @@ class Dexbot2FixedBaseMpc:
         return True
 
     def tick(self, execution, feedback, now, monotonic_now):
-        if self.pending_stamp is not None:
+        reference = self.reference() if self.reference is not None else None
+        if self.reference is not None and (reference is None or now >= reference.expires):
+            raise ValueError('DEXBOT2_MPC_REFERENCE_EXPIRED')
+        if self.pending is not None:
             reply = self._read()
             if reply is None:
                 return
             if reply[0:1] != ['input'] or len(reply) != 10 + len(self.names):
                 raise RuntimeError('DEXBOT2_MPC_SOLVE:' + ' '.join(reply))
-            base = tuple(map(float, reply[1:3]))
-            if base != (0., 0.):
+            if tuple(map(float, reply[1:3])) != (0., 0.):
                 raise ValueError('DEXBOT2_MPC_BASE_MOVEMENT')
             speeds = dict(zip(self.names, map(float, reply[10:])))
             if any(not math.isfinite(value) for value in speeds.values()):
                 raise ValueError('DEXBOT2_MPC_NONFINITE')
             if any(abs(speeds[name]) > 1e-8 for name in set(speeds) - self.arm_names):
                 raise ValueError('DEXBOT2_MPC_BODY_MOVEMENT')
-            observed = self.pending_stamp
-            self.pending_stamp = None
+            observed, deadline = self.pending
+            self.pending = None
             execution.submit_mpc(execution.session, {name: speeds[name] for name in execution.arm_names},
-                                 observed, observed + execution.profile.max_tick_gap, now, monotonic_now)
+                                 observed, deadline, now, monotonic_now)
 
         if feedback.stamp > max(execution.started_at, self.last_requested):
             tolerance = execution.profile.feedback_tolerances['joint_position']
@@ -204,10 +253,19 @@ class Dexbot2FixedBaseMpc:
                 raise ValueError('DEXBOT2_MPC_FIXED_JOINTS_MISMATCH')
             values = [feedback.stamp - execution.started_at,
                       *(feedback.positions[name] for name in self.names)]
+            deadline = feedback.stamp + execution.profile.max_tick_gap
+            if reference is not None:
+                if self.first_reference is None:
+                    self.first_reference = reference
+                anchor = self.anchor if reference is self.first_reference else None
+                rows = reference.solver_rows(execution.started_at, anchor)
+                values.extend((len(rows), *(value for row in rows for value in row)))
+                deadline = min(deadline, reference.expires)
             line = (' '.join(map(str, values)) + '\n').encode()
             if os.write(self.process.stdin.fileno(), line) != len(line):
                 raise OSError('DEXBOT2_MPC_PARTIAL_REQUEST')
-            self.pending_stamp = self.last_requested = feedback.stamp
+            self.pending = feedback.stamp, deadline
+            self.last_requested = feedback.stamp
 
     def close(self):
         if self.process.poll() is None:

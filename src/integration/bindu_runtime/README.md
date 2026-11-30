@@ -521,6 +521,24 @@ Humble/Python 3.10 用按修订协议编译安装的桥及更新的 Bindu 模块
 现场依次确认双方编译和时间窗、48 路反馈、本地接管后的保持、小幅遥控、几何闭环、互切和停止，
 再比较实机的 Orin 目标、RT 参考和实测，判断插值与跟随延迟。
 
+#### Dexbot-2 在线末端参考
+
+设置 Orin 的 `mpc_reference_topic:=mpc/reference` 后，`mpc` 服务选择在线参考。上游使用
+`trajectory_msgs/msg/MultiDOFJointTrajectory`，`header.frame_id` 填本体基座 `dipan_link`，
+`joint_names` 填 `[right_hand]`。每点含一个绝对位姿变换，位置为米，旋转为 XYZW 四元数。
+`header.stamp` 为轨迹源时间，每点用递增的 `time_from_start` 确定目标时刻，最后一点是轨迹的有效期限。
+提供者保留名义参考的原始时间，延迟收到的旧解不能借重新盖戳进入新会话。
+
+Orin 在换源后的 CSP 保持中等待新参考，用实测腕位姿建立初始参考，并通过已有
+`--reference-updates` 逐次更新 OCS2。首段在实测锚点之后才使用未来轨迹点。
+收到切换前的轨迹时继续保持。执行中轨迹到期后撤掉关节发布端点，并报告
+`DEXBOT2_MPC_REFERENCE_EXPIRED`。留空话题参数时使用原几何参考。
+
+116 用实际 OCS2 与软件 RT 夹具通过在线参考、几何参考、双向互切和断流验证。
+在线回归核对了旧轨迹的时效、右臂响应和最后一点过期导致的 RT 会话释放。
+日志见 `116:/tmp/dexbot2-orin-sim.MjSRAg/online-reference.PnddzY/` 的
+`real-protocol.9h9XaQ/graph.log` 和 `real-protocol.8GFVKm/graph.log`。
+
 #### Dexbot-2 右臂 PDO 遥测
 
 右臂采样使用 S600 控制包 `e0a990a`。从该版本增量构建本机选定的 CSP RT 与关节桥，并在
