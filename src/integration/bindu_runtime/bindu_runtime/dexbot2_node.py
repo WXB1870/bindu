@@ -73,8 +73,8 @@ class Dexbot2Node(Node):
 
     def _select(self, mode, reply):
         try:
-            if mode == 'mpc':
-                self._validate_mpc()
+            if mode in ('mpc', 'mpc_fixed'):
+                self._validate_mpc(mode)
             self._request_source(mode)
         except (ValueError, RuntimeError) as exc:
             reply.success, reply.message = False, str(exc)
@@ -95,9 +95,10 @@ class Dexbot2Node(Node):
         return self.mpc.ready()
 
     def _begin_source(self, feedback, now, monotonic_now):
-        joints = self.mpc.command_joints if self.requested == 'mpc' else self.execution.arm_names
-        self.execution.begin(self.requested, feedback, now, monotonic_now, joints=joints)
-        if self.requested == 'teleop':
+        teleop = self.requested == 'teleop'
+        joints = self.execution.arm_names if teleop else self.mpc.command_joints
+        self.execution.begin('teleop' if teleop else 'mpc', feedback, now, monotonic_now, joints=joints)
+        if teleop:
             self.teleop.reset()
         self.phase, self.reason = 'active', ''
 

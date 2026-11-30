@@ -613,6 +613,14 @@ Tracer 里程计放在 `tracer_odom_frame`，默认 `odom`。在线轨迹的 `jo
 现场需核对关系、零位和两路 TiHu 的跟随方向。
 换回遥操作时采用该轮已确认的腰腿保持点，颈部继续保持。固定底盘估计器配置仍用于固定底盘顺应。
 
+移动配方也提供 `~/mpc_fixed`。它使用 `mpc_fixed_task` 对应的固定底盘双臂任务，腕部参考从
+`mpc/fixed_reference` 接入，坐标系为 `dipan_link`。Orin 等待上身保持和 Tracer 停车，再从实测腕姿
+开始新会话。腰颈保持，底盘命令端点关闭。固定段监测 Tracer 的新鲜静止反馈。出现运动或反馈中断时
+结束该段并释放 S600 指令流。`mpc/reference` 继续供移动 MPC 使用。
+
+D 工位可在右手回待机后选择 `mpc_fixed`，沿现场标定的手掌撤离轴提交腕部目标。任务在实测腕姿上
+确认撤离量。116 用实际 OCS2 和软件夹具验证了该顺序，证据见 `116:/tmp/dexbot2-orin-sim.MjSRAg/fixed-withdrawal.YKNJjH/tracer-graph.log`。
+
 松灵 Humble 源码在收到 Twist 时写一帧命令，并以当前 ROS 时间发布来自 SDK 的缓存里程计。
 CAN 接收端超时由底盘固件处理。厂商手册给出 500 ms，现场要核对在用 SDK、固件和断流后的实际行为。
 [厂商驱动](https://github.com/agilexrobotics/tracer_ros2/blob/humble/tracer_base/include/tracer_base/tracer_messenger.hpp)

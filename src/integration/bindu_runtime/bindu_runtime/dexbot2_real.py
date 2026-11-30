@@ -36,11 +36,13 @@ class Dexbot2Real(Dexbot2Node):
             'mpc_tracer.info' if mobile else 'mpc_fixed_base_sim.info')
         task = str(self.robot.path.parent / task_file)
         self.mpc_task = self.declare_parameter('mpc_task', task, descriptor=readonly).value
+        self.mpc_fixed_task = None
         self.reference_topic = self.declare_parameter('mpc_reference_topic', '', descriptor=readonly).value
         self.mpc_reference = None
         self.reference_after = self.mpc_selected_at = self.hand_request_after = 0.
         if self.reference_topic:
-            self.create_subscription(MultiDOFJointTrajectory, self.reference_topic, self._on_mpc_reference, 1)
+            self.create_subscription(MultiDOFJointTrajectory, self.reference_topic,
+                                     lambda msg: self._on_mpc_reference(msg, 'mpc'), 1)
         if self.ocs2_bridge:
             import pinocchio  # Load native dependencies before opening a command endpoint.
         self.observer = Dexbot2RtObserver(self.device)
@@ -55,13 +57,19 @@ class Dexbot2Real(Dexbot2Node):
             raise ValueError('DEXBOT2_COMPLIANCE_BUNDLE_REQUIRES_FIXED_BASE')
         self.compliance = compliance_factory(self) if compliance_factory is not None else None
         self.base = tracer_factory(self) if mobile else None
+        if mobile:
+            fixed_task = str(self.robot.path.parent / 'mpc_fixed_base_sim.info')
+            self.mpc_fixed_task = self.declare_parameter('mpc_fixed_task', fixed_task, descriptor=readonly).value
+            self.create_subscription(MultiDOFJointTrajectory, 'mpc/fixed_reference',
+                                     lambda msg: self._on_mpc_reference(msg, 'mpc_fixed'), 1)
+            self.create_service(Trigger, '~/mpc_fixed', lambda request, reply: self._select('mpc_fixed', reply))
         self.create_service(Trigger, '~/prepare', self._prepare)
         self.create_service(Trigger, '~/release', lambda request, reply: self._select('release', reply))
         if hand_release:
             self.create_service(GripperControl, '~/open_right_hand', self._open_right_hand)
 
-    def _on_mpc_reference(self, msg):
-        if self.requested != 'mpc':
+    def _on_mpc_reference(self, msg, source):
+        if self.requested != source:
             return
         stamp = seconds(msg.header.stamp)
         now = self._now()
@@ -69,7 +77,7 @@ class Dexbot2Real(Dexbot2Node):
             return
         self.reference_after = stamp
         try:
-            frame = self.robot.base_frame if self.base is None else self.base.odom_frame
+            frame = self.base.odom_frame if self.base is not None and source == 'mpc' else self.robot.base_frame
             self.mpc_reference = Dexbot2MpcReference.from_trajectory(stamp, msg, frame)
         except ValueError as exc:
             self.mpc_reference = None
@@ -189,13 +197,17 @@ class Dexbot2Real(Dexbot2Node):
         super()._abort(reason)
         self.real_session.phase = self.phase = 'fault'
 
-    def _validate_mpc(self):
-        if not os.access(self.ocs2_bridge, os.X_OK) or not os.path.isfile(self.mpc_task):
+    def _task(self, mode):
+        return self.mpc_fixed_task if mode == 'mpc_fixed' else self.mpc_task
+
+    def _validate_mpc(self, mode):
+        if not os.access(self.ocs2_bridge, os.X_OK) or not os.path.isfile(self._task(mode)):
             raise ValueError('DEXBOT2_CONFIGURE_OCS2_BRIDGE_AND_TASK')
 
     def _ready(self, now, feedback):
+        mobile = self.base is not None and self.requested == 'mpc'
         base = None
-        if self.base is not None and self.requested == 'mpc':
+        if mobile:
             if self.waist_enabled and not self.device.waist_names <= feedback.reference.keys():
                 self.reason = 'DEXBOT2_RT_WAIST_REFERENCE_REQUIRED'
                 return False
@@ -204,13 +216,15 @@ class Dexbot2Real(Dexbot2Node):
                 return False
             if self.mpc is None:
                 self.mpc = self._make_mpc(feedback, base=base)
+        if self.requested == 'mpc_fixed' and not self.base.still(self.base.latest(now)):
+            return False
         ready = super()._ready(now, feedback)
-        if self.requested != 'mpc' or not self.reference_topic:
+        if self.requested == 'teleop' or not self.reference_topic:
             return ready
         if (not ready or self.mpc_reference is None or now >= self.mpc_reference.expires or
                 (self.compliance is not None and not self.compliance.ready(feedback, now))):
             return False
-        if self.base is not None:
+        if mobile:
             if self.base.pub is None:
                 self.base.open(base)
             return self.base.ready()
@@ -223,9 +237,11 @@ class Dexbot2Real(Dexbot2Node):
 
     def _make_mpc(self, feedback, *, base=None):
         reference = (lambda: self.mpc_reference) if self.reference_topic else None
+        tracer = self.base if base is not None else None
         return Dexbot2Mpc.from_measured(
-            self.ocs2_bridge, self.mpc_task, self.robot, feedback.positions, self.displacement,
-            reference=reference, compliance=self.compliance, tracer=self.base, base=base, waist=self.waist_enabled)
+            self.ocs2_bridge, self._task(self.requested), self.robot, feedback.positions, self.displacement,
+            reference=reference, compliance=self.compliance, tracer=tracer, base=base,
+            waist=self.waist_enabled and tracer is not None)
 
     def _advance(self, feedback, now, monotonic_now):
         if self.base is not None:
@@ -245,6 +261,12 @@ class Dexbot2Real(Dexbot2Node):
             self._begin_source(feedback, now, monotonic_now)
             self.real_session.phase = self.phase
         elif self.phase == 'active':
+            if self.requested == 'mpc_fixed':
+                base = self.base.latest(now)
+                if base is None:
+                    raise ValueError('DEXBOT2_FIXED_BASE_FEEDBACK_LOST')
+                if not self.base.still(base):
+                    raise ValueError('DEXBOT2_FIXED_BASE_MOVED')
             self._advance_source(feedback, now, monotonic_now)
 
     def _device_report(self):
@@ -254,7 +276,7 @@ class Dexbot2Real(Dexbot2Node):
             ack = self.observer.sample.right_hand if self.observer.sample is not None else None
             report['right_hand'] = dict(action=session.hand_action, outcome=session.hand_outcome,
                                         rt_ack=ack)
-        if self.reference_topic and self.requested == 'mpc':
+        if self.reference_topic and self.requested in ('mpc', 'mpc_fixed'):
             report.update(mpc_selected_at=self.mpc_selected_at,
                           mpc_applied_reference=self.mpc.applied_reference if self.mpc is not None else None)
         return report

@@ -52,6 +52,7 @@ class Probe(Node):
             self.create_subscription(Vector3Stamped, '/dexbot2_real/compliance_offset',
                                      lambda msg: self.offsets.append(msg.vector), qos_profile_sensor_data)
         self.reference = None
+        self.fixed_reference = None
         self.next_reference_at = 0.
         if self.online_reference:
             self.reference_pub = self.create_publisher(MultiDOFJointTrajectory, 'mpc/reference', 1)
@@ -112,12 +113,16 @@ class Probe(Node):
         now = time.monotonic()
         if self.tracer:
             self.emit_base(now)
-        if self.reference is not None and now >= self.next_reference_at:
-            self.reference.header.stamp = self.get_clock().now().to_msg()
-            if self.compliance:
-                for point in self.reference.points:
-                    point.transforms[0].translation.x += .001
-            self.reference_pub.publish(self.reference)
+        if now >= self.next_reference_at:
+            if self.reference is not None:
+                self.reference.header.stamp = self.get_clock().now().to_msg()
+                if self.compliance:
+                    for point in self.reference.points:
+                        point.transforms[0].translation.x += .001
+                self.reference_pub.publish(self.reference)
+            if self.fixed_reference is not None:
+                self.fixed_reference.header.stamp = self.get_clock().now().to_msg()
+                self.fixed_reference_pub.publish(self.fixed_reference)
             self.next_reference_at = now + .10
         if not self.feed:
             return
@@ -159,7 +164,7 @@ class Probe(Node):
         self.destroy_client(client)
         return future.result()
 
-    def run_right_hand_release(self, fixture_pid):
+    def run_right_hand_release(self, fixture_pid, *, fixed_withdrawal=False):
         self.until(lambda: self.at('idle') and self.state.get('rt_state') == 1, 5., 'bridge ready')
         self.prepare_and_arm(fixture_pid)
         source = 'mpc' if self.tracer else 'teleop'
@@ -192,6 +197,9 @@ class Probe(Node):
         latched = [q for action, q in self.hand_packets if action == [0, 1]]
         assert latched and all(q == [.1, .13, -.02] * 5 for q in latched)
 
+        if fixed_withdrawal:
+            self.run_fixed_withdrawal()
+            return
         self.request('teleop')
         self.until(lambda: self.at('active', 'teleop', 2), 5., 'source resumes after standby')
         assert self.hand_packets[-1] == ([0, 1], [.1, .13, -.02] * 5)
@@ -211,6 +219,34 @@ class Probe(Node):
         self.request('release')
         self.until(lambda: self.at('idle') and not self.count_publishers(self.topic), 4., 'new stream released')
         print('PASS right hand: terminal standby, cancellation, and no replay across RT sessions', flush=True)
+
+    def run_fixed_withdrawal(self):
+        self.fixed_reference_pub = self.create_publisher(MultiDOFJointTrajectory, 'mpc/fixed_reference', 1)
+        self.request('mpc_fixed')
+        self.until(lambda: self.at('holding', 'mpc_fixed', 1), 4., 'fixed source awaiting its own reference')
+        before = len(self.positions)
+        self.until(lambda: len(self.positions) > before + 25, 3., 'old mobile stream cannot start fixed MPC')
+        assert self.at('holding', 'mpc_fixed', 1) and not self.count_publishers('/cmd_vel')
+        _, pose = self.measured_wrist()
+        backwards = -pose.rotation[:, 2]
+        start = pose.translation.copy()
+        body = self.positions[-1][14:18]
+        base = tuple(self.base_pose)
+        self.fixed_reference = self.measured_reference(fixed=True)
+        self.until(lambda: self.at('active', 'mpc_fixed', 2) and self.state.get('mpc_applied_reference'),
+                   10., 'fixed MPC applied a fresh palm-axis reference')
+        def withdrawn():
+            return float((self.measured_wrist()[1].translation - start) @ backwards)
+
+        self.until(lambda: withdrawn() > .002, 4., 'measured wrist moved back along its palm axis')
+        print('Measured palm-axis withdrawal (m)', round(withdrawn(), 6), flush=True)
+        assert self.positions[-1][14:18] == body and tuple(self.base_pose) == base
+        assert not self.count_publishers('/cmd_vel') and self.count_publishers(self.topic) == 1
+        self.can_feedback = False
+        self.until(lambda: self.at('fault') and self.state['reason'] == 'DEXBOT2_FIXED_BASE_FEEDBACK_LOST' and
+                   not self.count_publishers(self.topic) and self.state['rt_state'] == 1,
+                   5., 'loss of Tracer observation stops withdrawal and releases RT')
+        print('PASS fixed-base withdrawal after the right-hand action', flush=True)
 
     def at(self, phase, name=None, epoch=None):
         return (self.state.get('phase') == phase and
@@ -235,7 +271,7 @@ class Probe(Node):
         modes = [mode for mode, _ in self.packets[before:]]
         assert modes and modes[0] == RobotCommand.ZERO_FORCE and RobotCommand.DRIVE_CSP in modes, modes
 
-    def measured_reference(self):
+    def measured_wrist(self):
         import numpy as np
         import pinocchio as pin
         from bindu_contracts.resources import package_share
@@ -251,12 +287,20 @@ class Probe(Node):
             angles[model.joints[model.getJointId(name)].idx_q] = angle
         data = model.createData()
         pin.framesForwardKinematics(model, data, angles)
-        pose = data.oMf[model.getFrameId('right_hand')]
-        if self.tracer:
+        return robot, data.oMf[model.getFrameId('right_hand')].copy()
+
+    def measured_reference(self, *, fixed=False):
+        import numpy as np
+        import pinocchio as pin
+
+        robot, pose = self.measured_wrist()
+        if self.tracer and not fixed:
             x, y, yaw = self.base_pose
             mount = pin.rpy.rpyToMatrix(np.array([0., 0., yaw + np.pi/2]))
             pose = pin.SE3(mount, np.array([x, y, 0.])) * pose
             xyz = pose.translation + [.015, .009, -.004]
+        elif fixed:
+            xyz = pose.translation - .008 * pose.rotation[:, 2]
         else:
             xyz = pose.translation + [0., .002, -.0035]
         rot = pin.Quaternion(pose.rotation).coeffs()
@@ -264,7 +308,7 @@ class Probe(Node):
         target.translation.x, target.translation.y, target.translation.z = map(float, xyz)
         target.rotation.x, target.rotation.y, target.rotation.z, target.rotation.w = map(float, rot)
         msg = MultiDOFJointTrajectory()
-        msg.header.frame_id = "odom" if self.tracer else robot.base_frame
+        msg.header.frame_id = "odom" if self.tracer and not fixed else robot.base_frame
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.joint_names = ['right_hand']
         for offset in (0, 250_000_000, 500_000_000):
@@ -408,6 +452,7 @@ def main():
     parser.add_argument('--fixture-pid', required=True, type=int)
     parser.add_argument('--right-arm-pdo', action='store_true')
     parser.add_argument('--right-hand-release', action='store_true')
+    parser.add_argument('--fixed-withdrawal', action='store_true')
     parser.add_argument('--online-reference', action='store_true')
     parser.add_argument('--compliance', action='store_true')
     parser.add_argument('--tracer', action='store_true')
@@ -419,10 +464,11 @@ def main():
         raise SystemExit('Only run this test with the no-hardware CSP fixture in an isolated ROS domain')
     rclpy.init()
     probe = Probe(right_arm_pdo=args.right_arm_pdo, online_reference=args.online_reference,
-                  compliance=args.compliance, tracer=args.tracer or args.waist, waist=args.waist)
+                  compliance=args.compliance, tracer=args.tracer or args.waist or args.fixed_withdrawal,
+                  waist=args.waist)
     try:
-        if args.right_hand_release:
-            probe.run_right_hand_release(args.fixture_pid)
+        if args.right_hand_release or args.fixed_withdrawal:
+            probe.run_right_hand_release(args.fixture_pid, fixed_withdrawal=args.fixed_withdrawal)
         else:
             probe.run(args.fixture_pid)
         if args.right_arm_pdo:

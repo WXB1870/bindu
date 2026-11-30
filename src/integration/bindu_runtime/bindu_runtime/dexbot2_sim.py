@@ -40,7 +40,7 @@ class Dexbot2Simulation(Dexbot2Node):
         super()._drop_publisher()
         self.first_sent = 0.
 
-    def _validate_mpc(self):
+    def _validate_mpc(self, mode):
         if (len(self.command) != 8 or self.command[5] != 'fixed-arm' or
                 Path(self.command[2]).resolve() != self.robot.urdf):
             raise ValueError('Configure the OCS2 fixed-arm bridge and the selected URDF')
