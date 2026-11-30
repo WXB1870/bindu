@@ -1,0 +1,160 @@
+"""Exercise the Orin real protocol against the vendor's no-hardware CSP fixture."""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import signal
+import time
+
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from sensor_msgs.msg import JointState
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+
+from bindu_interfaces.msg import VRInput
+from soem_shm_control.msg import RobotCommand
+
+
+class Probe(Node):
+    topic = '/robot/joint_position_command'
+
+    def __init__(self):
+        super().__init__('dexbot2_csp_graph_probe')
+        self.state, self.packets, self.positions = {}, [], []
+        self.mode_seen = []
+        self.feed = True
+        self.engage = None
+        self.seq = 0
+        self.vr = self.create_publisher(VRInput, 'teleop/vr/input', 5)
+        self.create_subscription(String, '/dexbot2_real/state', self.on_state,
+                                 QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.create_subscription(JointState, '/robot/joint_states',
+                                 lambda msg: self.positions.append(list(msg.position)), qos_profile_sensor_data)
+        self.create_subscription(RobotCommand, self.topic,
+                                 lambda msg: self.packets.append((msg.arm_mode, list(msg.position))),
+                                 qos_profile_sensor_data)
+        self.create_timer(.02, self.emit)
+
+    def on_state(self, msg):
+        self.state = json.loads(msg.data)
+        key = self.state['phase'], self.state['requested'], self.state['epoch']
+        if not self.mode_seen or self.mode_seen[-1] != key:
+            self.mode_seen.append(key)
+
+    def emit(self):
+        if not self.feed:
+            return
+        now = time.monotonic()
+        self.seq += 1
+        for side in ('left', 'right'):
+            grip = side == 'left' and self.engage is not None and now >= self.engage
+            x = min(.008, .012 * max(0., now-self.engage-1.05)) if grip else 0.
+            pose = [1., 0., 0., x, 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.]
+            self.vr.publish(VRInput(stamp=self.get_clock().now().to_msg(), source_id='csp-fixture',
+                                   seq=self.seq, runtime_mode='real', side=side, pose=pose,
+                                   grip=float(grip), valid=True))
+
+    def until(self, predicate, timeout, label):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            rclpy.spin_once(self, timeout_sec=.018)
+            if predicate():
+                print(label, self.state, flush=True)
+                return
+        raise AssertionError((label, self.state, len(self.packets), self.mode_seen))
+
+    def request(self, name, *, success=True):
+        client = self.create_client(Trigger, '/dexbot2_real/'+name)
+        assert client.wait_for_service(timeout_sec=3.), name
+        future = client.call_async(Trigger.Request())
+        self.until(future.done, 3., name)
+        result = future.result()
+        assert result.success == success, (name, result.message)
+        self.destroy_client(client)
+
+    def at(self, phase, name=None, epoch=None):
+        return (self.state.get('phase') == phase and
+                (name is None or self.state.get('requested') == name) and
+                (epoch is None or self.state.get('epoch') == epoch))
+
+    def prepare_and_arm(self, fixture_pid):
+        self.request('prepare')
+        self.until(lambda: self.at('waiting_local_arm') and self.count_publishers(self.topic) == 1,
+                   3., 'waiting for local arm')
+        before = len(self.packets)
+        before_positions = len(self.positions)
+        self.until(lambda: len(self.positions) >= before_positions + 5, 2., 'feedback before arm')
+        assert len(self.packets) == before, 'command was sent before local authorization'
+        assert self.state.get('write_enable') == 0, 'previous publisher packet was re-enabled'
+        os.kill(fixture_pid, signal.SIGUSR1)
+        self.until(lambda: self.at('holding') and self.state.get('reason') == 'RT_CSP_HOLD_OBSERVED',
+                   5., 'CSP hold observed')
+        modes = [mode for mode, _ in self.packets[before:]]
+        assert modes and modes[0] == RobotCommand.ZERO_FORCE and RobotCommand.DRIVE_CSP in modes, modes
+
+    def run(self, fixture_pid):
+        self.until(lambda: self.at('idle') and self.state.get('rt_state') == 1, 5., 'ready to prepare')
+        self.request('teleop', success=False)
+        self.until(lambda: len(self.positions) >= 100, 3., 'DDS feedback established')
+        self.prepare_and_arm(fixture_pid)
+        self.request('teleop')
+        self.until(lambda: self.at('active', 'teleop', 1), 8., 'teleop owns exit')
+        self.engage = time.monotonic() + .25
+        self.until(lambda: any(max(map(abs, q[:7])) > 1e-5 for mode, q in self.packets if mode == 2),
+                   6., 'teleop changes arm targets')
+        self.engage = None
+
+        self.request('mpc')
+        self.until(lambda: self.at('active', 'mpc', 2), 35., 'MPC owns exit')
+        assert ('stopping', 'mpc', 1) in self.mode_seen
+        assert ('holding', 'mpc', 1) in self.mode_seen
+        previous = self.positions[-1][7:14]
+        self.until(lambda: max(abs(a-b) for a,b in zip(previous, self.positions[-1][7:14])) > .0001,
+                   5., 'MPC changes measured right arm')
+        assert abs(self.positions[-1][14] + .2) < 1e-10
+        assert self.count_publishers(self.topic) == 1
+
+        self.request('teleop')
+        self.until(lambda: self.at('active', 'teleop', 3), 8., 'teleop regained exit')
+        assert ('stopping', 'teleop', 2) in self.mode_seen
+        self.request('cancel')
+        self.until(lambda: self.at('holding') and self.state.get('requested') is None, 6., 'cancel holds CSP')
+        assert self.state.get('rt_state') == 3 and self.count_publishers(self.topic) == 1
+
+        self.request('release')
+        self.until(lambda: self.at('idle') and self.state.get('reason') == 'RT_RELEASE_CONFIRMED'
+                   and not self.count_publishers(self.topic), 6., 'release acknowledged')
+        self.prepare_and_arm(fixture_pid)
+        self.request('teleop')
+        self.until(lambda: self.at('active', 'teleop', 4), 8., 'next local RT session')
+        self.feed = False
+        self.until(lambda: self.at('fault') and not self.count_publishers(self.topic)
+                   and self.state.get('rt_state') == 1, 5., 'source loss stops wire output')
+        self.request('prepare', success=False)
+        assert all(len(q) == 48 and math.isfinite(q[14]) for _, q in self.packets)
+        print('PASS', dict(command_packets=len(self.packets), feedback_samples=len(self.positions),
+                           source_epochs=self.state['epoch']), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--fixture-pid', required=True, type=int)
+    args = parser.parse_args()
+    name = Path(os.readlink(f'/proc/{args.fixture_pid}/exe')).name
+    if (name != 'dexbot2_csp_fixture' or os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') != 'LOCALHOST' or
+            os.environ.get('ROS_DOMAIN_ID', '0') == '0'):
+        raise SystemExit('Only run this test with the no-hardware CSP fixture in an isolated ROS domain')
+    rclpy.init()
+    probe = Probe()
+    try:
+        probe.run(args.fixture_pid)
+    finally:
+        probe.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

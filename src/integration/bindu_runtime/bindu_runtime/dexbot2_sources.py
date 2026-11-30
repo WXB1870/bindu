@@ -2,6 +2,9 @@
 import math
 import os
 import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import xml.etree.ElementTree as ET
 
 from bindu_kinematics.worker import KinematicsWorker
 from bindu_teleoperation.session import TeleopSession
@@ -84,11 +87,13 @@ class Dexbot2FixedBaseMpc:
     The process is replaced between sessions, so MPC time and warm starts reset.
     """
 
-    def __init__(self, command, arm_names, model_joints):
+    def __init__(self, command, arm_names, model_joints, *, context=None):
         if len(command) != 8 or command[5] != 'fixed-arm':
             raise ValueError('DEXBOT2_MPC_REQUIRES_FIXED_ARM_BRIDGE')
         self.arm_names = frozenset(arm_names)
         self.model_joints = frozenset(model_joints)
+        self.context = dict.fromkeys(self.model_joints - self.arm_names, 0.) if context is None else context
+        self.workdir = None
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         os.set_blocking(self.process.stdin.fileno(), False)
         os.set_blocking(self.process.stdout.fileno(), False)
@@ -96,6 +101,53 @@ class Dexbot2FixedBaseMpc:
         self.names = ()
         self.pending_stamp = None
         self.last_requested = 0.
+
+    @classmethod
+    def from_measured(cls, command, robot, measured, displacement):
+        import numpy as np
+        import pinocchio as pin
+
+        if len(displacement) != 3 or not all(math.isfinite(value) for value in displacement):
+            raise ValueError('DEXBOT2_MPC_WRIST_DISPLACEMENT')
+        context = {name: measured[name] for name in robot.context_joints}
+        tree = ET.parse(robot.urdf)
+        for joint in tree.getroot().findall('joint'):
+            name = joint.get('name')
+            if name not in context:
+                continue
+            origin = joint.find('origin')
+            axis = np.fromstring(joint.find('axis').get('xyz'), sep=' ')
+            rotations = np.fromstring(origin.get('rpy'), sep=' ')
+            rotation = pin.rpy.rpyToMatrix(rotations) @ pin.exp3(axis * context[name] / np.linalg.norm(axis))
+            origin.set('rpy', ' '.join(map(str, pin.rpy.matrixToRpy(rotation))))
+
+        # The OCS2 task removes the five context joints at their model zero.
+        # Fold their measured rotations into the joint origins for this session.
+        model = pin.buildModelFromUrdf(str(robot.urdf))
+        q = np.zeros(model.nq)
+        for name, position in measured.items():
+            q[model.joints[model.getJointId(name)].idx_q] = position
+        state = model.createData()
+        pin.framesForwardKinematics(model, state, q)
+        pose = state.oMf[model.getFrameId('right_hand')]
+        quaternion = pin.Quaternion(pose.rotation).coeffs()
+        final = pose.translation + np.asarray(displacement)
+        rows = [(0., pose.translation), (.5, final), (3., final)]
+
+        directory = TemporaryDirectory(prefix='dexbot2-ocs2-')
+        path = Path(directory.name)
+        try:
+            tree.write(path/'captured.urdf', encoding='unicode')
+            (path/'reference.txt').write_text(''.join(
+                ' '.join(map(str, [t, *xyz, *quaternion])) + '\n' for t, xyz in rows))
+            args = [command[0], command[1], str(path/'captured.urdf'), str(path/'codegen'),
+                    str(path/'reference.txt'), *command[5:]]
+            source = cls(args, robot.active_joints, robot.active_joints, context=context)
+        except BaseException:
+            directory.cleanup()
+            raise
+        source.workdir = directory
+        return source
 
     def _read(self):
         if b'\n' not in self.buffer:
@@ -147,8 +199,8 @@ class Dexbot2FixedBaseMpc:
 
         if feedback.stamp > max(execution.started_at, self.last_requested):
             tolerance = execution.profile.feedback_tolerances['joint_position']
-            if any(abs(feedback.positions[name]) > tolerance
-                   for name in self.model_joints.difference(self.names)):
+            if any(abs(feedback.positions[name] - q) > tolerance
+                   for name, q in self.context.items() if name not in self.names):
                 raise ValueError('DEXBOT2_MPC_FIXED_JOINTS_MISMATCH')
             values = [feedback.stamp - execution.started_at,
                       *(feedback.positions[name] for name in self.names)]
@@ -163,3 +215,5 @@ class Dexbot2FixedBaseMpc:
         self.process.wait()
         self.process.stdin.close()
         self.process.stdout.close()
+        if self.workdir is not None:
+            self.workdir.cleanup()

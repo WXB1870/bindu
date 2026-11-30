@@ -1,5 +1,6 @@
 """ROS-independent Dexbot-2 joint bridge conversion and observations."""
 from dataclasses import dataclass
+import math
 
 from .soem_feedback import SoemFeedbackGate
 
@@ -51,8 +52,12 @@ class Dexbot2Device:
         model_positions = dict(positions, xiaotui_joint=-0.5 * positions['datui_joint'])
         return status, Dexbot2Feedback(sample_stamp, model_positions, status)
 
-    def capture(self):
-        self.context = self.mapping.capture(self.gate.raw_positions)
+    def capture(self, measured=None):
+        self.context = self.mapping.capture(self.gate.raw_positions if measured is None else measured)
+
+    def model_positions(self, measured):
+        positions = self.mapping.decode(measured)
+        return dict(positions, xiaotui_joint=-0.5 * positions['datui_joint'])
 
     def invalidate(self):
         self.context = None
@@ -66,3 +71,81 @@ class Dexbot2Device:
         positions = dict(self.context)
         positions.update(arm_positions)
         return self.mapping.encode(positions)
+
+
+@dataclass(frozen=True)
+class Dexbot2RtFeedback:
+    stamp: float
+    rt_ns: int
+    identity: tuple
+    upstream_stamp_ns: int
+    csp_mask: int
+    status: Dexbot2Status
+    hand_pose: bool
+    measured: dict | None
+    positions: dict | None
+    reference: dict | None
+
+    def acknowledges(self, stamp_ns):
+        return (stamp_ns > 0 and self.upstream_stamp_ns >= stamp_ns and
+                self.status.write_enable == 1 and self.status.accepted > 0 and
+                self.status.accepted == self.status.upstream_sample)
+
+
+class Dexbot2RtObserver:
+    """Consume the bridge's timestamped, single-slot RT observation."""
+
+    def __init__(self, device):
+        self.device = device
+        self.sample = None
+        self.received_at = 0.
+        self.age_limit = device.gate.max_age
+        arm_channels = device.mapping.channels[:14]
+        self.arm_layout = {name: (arm_channels.index(channel), scale, offset)
+                           for name, (channel, scale, offset) in device.mapping.transforms.items()
+                           if name in device.arm_names}
+
+    def observe(self, report, wall_ns, mono):
+        self.device.gate.observe_status(report, mono)
+        fields = self.device.gate.status
+        if fields.get('arm_observation') != '1' or fields.get('sim_restart') != '0':
+            self.sample = None
+            return
+        status = Dexbot2Status.parse(fields)
+        rt_ns, session, writer, bridge_ns, rt_age_ns, upstream_stamp_ns = (
+            int(fields[name]) for name in ('rt_ns', 'rt_session', 'writer', 'bridge_ns',
+                                           'rt_age_ns', 'upstream_stamp_ns'))
+        age = (wall_ns - bridge_ns) * 1e-9
+        if min(rt_ns, session, writer, bridge_ns) <= 0 or not -.1 <= age <= self.age_limit:
+            raise ValueError('DEXBOT2_RT_OBSERVATION_CLOCK')
+        identity = session, writer
+        previous = self.sample
+        if previous is not None and previous.identity == identity:
+            if rt_ns < previous.rt_ns:
+                raise ValueError('DEXBOT2_RT_OBSERVATION_ORDER')
+            if rt_ns == previous.rt_ns:
+                return
+        measured = positions = reference = None
+        csp_mask = 0
+        if self.device.gate.status_healthy and status.hand_reset:
+            if not 0 <= rt_age_ns * 1e-9 + max(age, 0.) <= self.age_limit:
+                raise ValueError('DEXBOT2_RT_OBSERVATION_STALE')
+            q = tuple(map(float, fields['q48'].split(',')))
+            r = tuple(map(float, fields['csp_reference'].split(',')))
+            if len(q) != len(self.device.mapping.channels) or len(r) != 14:
+                raise ValueError('DEXBOT2_RT_OBSERVATION_LAYOUT')
+            measured = dict(zip(self.device.mapping.channels, q))
+            positions = self.device.model_positions(measured)
+            reference = {n: (r[i]-offset)/scale for n, (i, scale, offset) in self.arm_layout.items()}
+            if not all(math.isfinite(v) for v in reference.values()):
+                raise ValueError('DEXBOT2_RT_REFERENCE_INVALID')
+            csp_mask = int(fields['arm_csp_mask'])
+        self.sample = Dexbot2RtFeedback(bridge_ns * 1e-9, rt_ns, identity, upstream_stamp_ns,
+                                       csp_mask, status, fields['hand_pose'] == '1',
+                                       measured, positions, reference)
+        self.received_at = mono
+
+    def latest(self, mono):
+        if self.sample is not None and 0 <= mono - self.received_at <= self.age_limit:
+            return self.sample
+        return None

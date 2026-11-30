@@ -26,9 +26,10 @@ from .dexbot2_sources import Dexbot2FixedBaseMpc, Dexbot2Teleop
 from .robot_setup import RobotSetup
 
 
-class Dexbot2Simulation(Node):
-    def __init__(self):
-        super().__init__('dexbot2_sim')
+class Dexbot2Node(Node):
+    def __init__(self, runtime_mode):
+        self.runtime_mode = runtime_mode
+        super().__init__('dexbot2_' + ('real' if runtime_mode == 'real' else 'sim'))
         from soem_shm_control.msg import RobotCommand
 
         self.command_type = RobotCommand
@@ -40,10 +41,13 @@ class Dexbot2Simulation(Node):
         self.device = Dexbot2Device(json.loads(self.robot.position_mapping.read_text()), self.robot.active_joints)
         self.execution = Dexbot2Execution(self.robot.profile, self.device, self._publish)
         self.declare_parameter('mpc_command', [''], descriptor=ParameterDescriptor(read_only=True))
-        self.command_topic = '/dexbot2_sim/joint_position_command'
-        self.control = self.create_client(SetBool, self.command_topic + '/stream_control')
-        self.create_subscription(JointState, '/dexbot2_sim/joint_states', self._observe, qos_profile_sensor_data)
-        self.create_subscription(String, '/dexbot2_sim/shm_status', self._observe_status, 1)
+        namespace = '/robot' if runtime_mode == 'real' else '/dexbot2_sim'
+        self.command_topic = namespace + '/joint_position_command'
+        self.status_topic = namespace + '/shm_status'
+        if runtime_mode == 'simulation':
+            self.control = self.create_client(SetBool, self.command_topic + '/stream_control')
+            self.create_subscription(JointState, namespace + '/joint_states', self._observe, qos_profile_sensor_data)
+        self.create_subscription(String, self.status_topic, self._observe_status, 1)
         self.create_subscription(VRInput, 'teleop/vr/input', self._on_frame, 5)
         state_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.state_pub = self.create_publisher(String, '~/state', state_qos)
@@ -80,7 +84,7 @@ class Dexbot2Simulation(Node):
                 self._abort(str(exc))
 
     def _on_frame(self, msg):
-        if msg.runtime_mode != 'simulation' or msg.side not in self.robot.single_arm:
+        if msg.runtime_mode != self.runtime_mode or msg.side not in self.robot.single_arm:
             return
         frame = VRFrame(msg.source_id, msg.seq, seconds(msg.stamp), msg.side, tuple(msg.pose),
                         msg.grip, msg.trigger, msg.init, msg.stop, msg.valid, msg.clutch_seq,
@@ -99,13 +103,11 @@ class Dexbot2Simulation(Node):
                 reply.success, reply.message = False, str(exc)
                 return reply
         requested = None if mode == 'cancel' else mode
-        if requested != self.requested:
-            self.requested = requested
-            self.reason = ''
-            if self.phase not in ('idle', 'stopping'):
-                self._stop(self._now(), time.monotonic())
-            elif self.phase == 'idle':
-                self._clear_mpc()
+        try:
+            self._request_source(requested)
+        except (ValueError, RuntimeError) as exc:
+            reply.success, reply.message = False, str(exc)
+            return reply
         reply.success, reply.message = True, 'Requested ' + mode
         return reply
 
@@ -118,11 +120,14 @@ class Dexbot2Simulation(Node):
             self.teleop.frames = self.frames
             return self.teleop.ready(now)
         if self.mpc is None:
-            self.mpc = Dexbot2FixedBaseMpc(self.get_parameter('mpc_command').value,
-                                         self.execution.arm_names, self.robot.profile.limits)
+            self.mpc = self._make_mpc()
         return self.mpc.ready()
 
-    def _publish(self, positions):
+    def _make_mpc(self):
+        return Dexbot2FixedBaseMpc(self.get_parameter('mpc_command').value,
+                                  self.execution.arm_names, self.robot.profile.limits)
+
+    def _publish(self, positions, *, arm_mode=0, kp=None):
         if self.count_publishers(self.command_topic) != 1 or self.command_pub.get_subscription_count() == 0:
             raise RuntimeError('DEXBOT2_COMMAND_GRAPH_CHANGED')
         now_ns = self.get_clock().now().nanoseconds
@@ -132,14 +137,18 @@ class Dexbot2Simulation(Node):
         msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(now_ns, 1_000_000_000)
         msg.name = list(self.device.mapping.channels)
         msg.position = list(positions)
-        # The SHM simulator advances positions with mode 0. Its behaviour is
-        # independent of the real RT's zero-force and CSP actuation modes.
-        msg.arm_mode = self.command_type.ZERO_FORCE
-        msg.arm_kp = msg.arm_kd = [0.] * 14
+        msg.arm_mode = arm_mode
+        msg.arm_kp = [0.] * 14 if kp is None else kp
+        msg.arm_kd = [0.] * 14
         msg.hand_action = [0, 0]
         self.command_pub.publish(msg)
         self.last_stamp_ns = now_ns
         self.sent_count += 1
+        return now_ns
+
+    def _open_publisher(self):
+        qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.command_pub = self.create_publisher(self.command_type, self.command_topic, qos)
 
     def _drop_publisher(self):
         if self.command_pub is not None:
@@ -161,6 +170,54 @@ class Dexbot2Simulation(Node):
         self._clear_mpc()
         self.phase, self.reason = 'idle', reason
         self.boundary_at = self._now()
+
+    def _snapshot(self, now, monotonic_now):
+        return self.device.snapshot(now)
+
+    def _tick(self):
+        status = None
+        try:
+            now = self._now()
+            if self.get_parameter('use_sim_time').value:
+                raise RuntimeError('DEXBOT2_REQUIRES_WALL_CLOCK')
+            monotonic_now = time.monotonic()
+            status, feedback = self._snapshot(now, monotonic_now)
+            self._advance(feedback, now, monotonic_now)
+        except (KeyError, OSError, RuntimeError, ValueError) as exc:
+            if self.reason != str(exc) or self.phase != 'idle':
+                self._abort(str(exc))
+        report = dict(phase=self.phase, requested=self.requested, reason=self.reason,
+                      epoch=self.execution.epoch, sent=self.sent_count,
+                      sent_stamp_ns=self.last_stamp_ns, rt_state=status.state if status else None,
+                      rt_error=status.error if status else None,
+                      accepted=status.accepted if status else None,
+                      upstream_sample=status.upstream_sample if status else None,
+                      write_enable=status.write_enable if status else None)
+        if report != self.report:
+            self.state_pub.publish(String(data=json.dumps(report)))
+            self.report = report
+
+    def destroy_node(self):
+        self.execution.end()
+        self._drop_publisher()
+        if self.teleop is not None:
+            self.teleop.close()
+        self._clear_mpc()
+        return super().destroy_node()
+
+
+class Dexbot2Simulation(Dexbot2Node):
+    def __init__(self):
+        super().__init__('simulation')
+
+    def _request_source(self, requested):
+        if requested != self.requested:
+            self.requested = requested
+            self.reason = ''
+            if self.phase not in ('idle', 'stopping'):
+                self._stop(self._now(), time.monotonic())
+            elif self.phase == 'idle':
+                self._clear_mpc()
 
     def _stop(self, now, monotonic_now):
         self.execution.end()
@@ -210,8 +267,7 @@ class Dexbot2Simulation(Node):
         if self.phase == 'preparing':
             if status.state != 1 or self.count_publishers(self.command_topic) != 0:
                 raise RuntimeError('DEXBOT2_SIM_START_CONFLICT')
-            qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
-            self.command_pub = self.create_publisher(self.command_type, self.command_topic, qos)
+            self._open_publisher()
             self.phase, self.boundary_at = 'capturing', now
             self.deadline = monotonic_now + self.robot.profile.stop_timeout
             self.first_sample = status.accepted
@@ -241,36 +297,6 @@ class Dexbot2Simulation(Node):
             raise RuntimeError('DEXBOT2_SOURCE_OR_RT_INTERRUPTED')
         source = self.teleop if self.execution.session.mode == 'teleop' else self.mpc
         source.tick(self.execution, feedback, now, monotonic_now)
-
-    def _tick(self):
-        status = None
-        try:
-            now = self._now()
-            if self.get_parameter('use_sim_time').value:
-                raise RuntimeError('DEXBOT2_REQUIRES_WALL_CLOCK')
-            status, feedback = self.device.snapshot(now)
-            self._advance(feedback, now, time.monotonic())
-        except (KeyError, OSError, RuntimeError, ValueError) as exc:
-            if self.reason != str(exc) or self.phase != 'idle':
-                self._abort(str(exc))
-        report = dict(phase=self.phase, requested=self.requested, reason=self.reason,
-                      epoch=self.execution.epoch, sent=self.sent_count,
-                      sent_stamp_ns=self.last_stamp_ns, rt_state=status.state if status else None,
-                      rt_error=status.error if status else None,
-                      accepted=status.accepted if status else None,
-                      upstream_sample=status.upstream_sample if status else None,
-                      write_enable=status.write_enable if status else None)
-        if report != self.report:
-            self.state_pub.publish(String(data=json.dumps(report)))
-            self.report = report
-
-    def destroy_node(self):
-        self.execution.end()
-        self._drop_publisher()
-        if self.teleop is not None:
-            self.teleop.close()
-        self._clear_mpc()
-        return super().destroy_node()
 
 
 def main():
