@@ -1,4 +1,5 @@
 """Orin entry point for the existing S600 ROS 2 joint bridge."""
+import os
 import time
 
 from rcl_interfaces.msg import ParameterDescriptor
@@ -8,7 +9,7 @@ from bindu_hardware.dexbot2 import Dexbot2RtObserver
 
 from .common import spin
 from .dexbot2_real_session import Dexbot2RealSession
-from .dexbot2_sim import Dexbot2Node
+from .dexbot2_node import Dexbot2Node
 from .dexbot2_sources import Dexbot2FixedBaseMpc
 
 
@@ -23,14 +24,16 @@ class Dexbot2Real(Dexbot2Node):
         self.gains = [float(gain) for gain in gains]
         self.displacement = self.declare_parameter(
             'right_wrist_displacement_m', [0., 0., 0.], descriptor=readonly).value
-        if self.get_parameter('mpc_command').value != ['']:
+        self.ocs2_bridge = self.declare_parameter('ocs2_bridge', '', descriptor=readonly).value
+        task = str(self.robot.path.parent / 'mpc_fixed_base_sim.info')
+        self.mpc_task = self.declare_parameter('mpc_task', task, descriptor=readonly).value
+        if self.ocs2_bridge:
             import pinocchio  # Load native dependencies before opening a command endpoint.
         self.observer = Dexbot2RtObserver(self.device)
-        self.latest_feedback = None
         self.real_session = Dexbot2RealSession(
             self.robot.profile, self.device, self._send, self._drop_publisher)
         self.create_service(Trigger, '~/prepare', self._prepare)
-        self.create_service(Trigger, '~/release', self._release)
+        self.create_service(Trigger, '~/release', lambda request, reply: self._select('release', reply))
 
     def _observe_status(self, msg):
         try:
@@ -69,87 +72,57 @@ class Dexbot2Real(Dexbot2Node):
         reply.success, reply.message = True, self.reason
         return reply
 
-    def _request_source(self, requested):
-        if requested is not None and (self.real_session.phase not in ('holding', 'stopping', 'active') or
-                                      self.real_session.requested_release):
+    def _request_source(self, mode):
+        release = mode == 'release'
+        requested = None if release or mode == 'cancel' else mode
+        session = self.real_session
+        if requested and (session.phase not in ('holding', 'stopping', 'active') or session.requested_release):
             raise ValueError('DEXBOT2_SOURCE_REQUIRES_CSP_HOLD')
-        if requested == self.requested:
+        if requested == self.requested and not release and (
+                requested or session.phase in ('idle', 'holding', 'fault', 'releasing')):
             return
         self.requested = requested
         self.execution.end()
         self._clear_mpc()
         mono = time.monotonic()
         try:
-            self.real_session.request_stop(self.observer.latest(mono), mono)
+            session.request_stop(self.observer.latest(mono), mono, release=release)
         except ValueError as exc:
             self._abort(str(exc))
             raise
-        self.phase = self.real_session.phase
-        self.reason = 'WAITING_FOR_HOLD' if self.phase == 'stopping' else ''
-
-    def _release(self, request, reply):
-        self.requested = None
-        self.execution.end()
-        self._clear_mpc()
-        mono = time.monotonic()
-        try:
-            self.real_session.request_stop(self.observer.latest(mono), mono, release=True)
-        except ValueError as exc:
-            self._abort(str(exc))
-            reply.success, reply.message = False, str(exc)
-            return reply
-        self.phase = self.real_session.phase
-        reply.success, reply.message = True, 'RELEASE_REQUESTED'
-        return reply
+        self.phase = session.phase
 
     def _send(self, positions, arm_mode):
         return super()._publish(positions, arm_mode=arm_mode,
                                 kp=self.gains if arm_mode == Dexbot2RealSession.CSP else None)
 
-    def _publish(self, positions):
-        sample = self.observer.latest(time.monotonic())
-        if sample is None or sample.positions is None or sample.identity != self.real_session.identity:
-            raise ValueError('DEXBOT2_RT_OBSERVATION_LOST')
-        reference = self.device.mapping.decode(dict(zip(self.device.mapping.channels, positions)))
-        self.real_session.allow_target(reference, sample)
-        stamp = self._send(positions, Dexbot2RealSession.CSP)
-        self.real_session.recorded_target(reference)
-        return stamp
+    def _publish_target(self, reference):
+        self.real_session.publish_target(reference, self.observer.sample)
 
     def _abort(self, reason):
         super()._abort(reason)
-        self.real_session.fault()
-        self.phase = self.real_session.phase
+        self.real_session.phase = self.phase = 'fault'
 
-    def _make_mpc(self):
+    def _validate_mpc(self):
+        if not os.access(self.ocs2_bridge, os.X_OK) or not os.path.isfile(self.mpc_task):
+            raise ValueError('DEXBOT2_CONFIGURE_OCS2_BRIDGE_AND_TASK')
+
+    def _make_mpc(self, feedback):
         return Dexbot2FixedBaseMpc.from_measured(
-            self.get_parameter('mpc_command').value, self.robot,
-            self.latest_feedback.positions, self.displacement)
+            self.ocs2_bridge, self.mpc_task, self.robot, feedback.positions, self.displacement)
 
     def _advance(self, feedback, now, monotonic_now):
-        self.latest_feedback = feedback
         previous = self.real_session.phase
         self.real_session.step(feedback, monotonic_now)
         self.phase = self.real_session.phase
         if previous != self.phase:
-            if self.phase == 'idle':
-                self.reason = 'RT_RELEASE_CONFIRMED'
-            elif self.phase == 'fault':
-                self.reason = 'RT_RELEASE_ENDED_IN_FAULT'
-            elif self.phase == 'holding':
-                self.reason = 'RT_CSP_HOLD_OBSERVED'
-        if self.phase == 'holding' and self.requested and self._ready(now):
-            self.execution.begin(self.requested, feedback, now, monotonic_now)
-            if self.requested == 'teleop':
-                self.teleop.reset()
-            self.real_session.activate()
-            self.phase, self.reason = 'active', ''
-            return
-        if self.phase == 'active':
-            if self.execution.expired(monotonic_now):
-                raise ValueError('DEXBOT2_SOURCE_INTERRUPTED')
-            source = self.teleop if self.execution.session.mode == 'teleop' else self.mpc
-            source.tick(self.execution, feedback, now, monotonic_now)
+            self.reason = {'idle': 'RT_RELEASE_CONFIRMED', 'fault': 'RT_RELEASE_ENDED_IN_FAULT',
+                           'holding': 'RT_CSP_HOLD_OBSERVED'}.get(self.phase, self.reason)
+        if self.phase == 'holding' and self.requested and self._ready(now, feedback):
+            self._begin_source(feedback, now, monotonic_now)
+            self.real_session.phase = self.phase
+        elif self.phase == 'active':
+            self._advance_source(feedback, now, monotonic_now)
 
 
 def main():

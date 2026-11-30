@@ -20,7 +20,8 @@ class Dexbot2ExecutionTests(unittest.TestCase):
         self.device = Dexbot2Device(json.loads(self.robot.position_mapping.read_text()),
                                     self.robot.active_joints)
         self.sent = []
-        self.execution = Dexbot2Execution(self.robot.profile, self.device, self.sent.append)
+        self.execution = Dexbot2Execution(
+            self.robot.profile, lambda reference: self.sent.append(self.device.encode(reference)))
 
     def capture(self, at, angle, body=-.2):
         channels = self.device.mapping.channels

@@ -103,7 +103,7 @@ class Dexbot2FixedBaseMpc:
         self.last_requested = 0.
 
     @classmethod
-    def from_measured(cls, command, robot, measured, displacement):
+    def from_measured(cls, bridge, task, robot, measured, displacement):
         import numpy as np
         import pinocchio as pin
 
@@ -140,8 +140,8 @@ class Dexbot2FixedBaseMpc:
             tree.write(path/'captured.urdf', encoding='unicode')
             (path/'reference.txt').write_text(''.join(
                 ' '.join(map(str, [t, *xyz, *quaternion])) + '\n' for t, xyz in rows))
-            args = [command[0], command[1], str(path/'captured.urdf'), str(path/'codegen'),
-                    str(path/'reference.txt'), *command[5:]]
+            args = [bridge, task, str(path/'captured.urdf'), str(path/'codegen'),
+                    str(path/'reference.txt'), 'fixed-arm', '1', '1']
             source = cls(args, robot.active_joints, robot.active_joints, context=context)
         except BaseException:
             directory.cleanup()

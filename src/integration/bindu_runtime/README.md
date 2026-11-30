@@ -422,11 +422,46 @@ OCS2 使用论文项目的 `仿真闭环/自主全流程/ocs2_bridge.cpp` 编译
 真实 RT 的 CSP 内部参考需用现场的读数单独关联。
 源切换先撤销旧软件会话，等待模拟器报告 Disarmed，再从新测量启动。反馈或计算失联时停流，由设备看门狗处理。
 
-真实 RT 的接管通过 S600 本机操作。已安装关节桥的 `stream_control` 停止和恢复接口仅支持模拟器。
-原 `s600_execution` 的 CSP 保持和本地停稳证据仍需在真实装配中保留或验证替代路径。
-
 2026-11-30，116 上用真实 IK、OCS2、关节桥和共享内存模拟器完成遥操作→MPC→遥操作、取消与 VR 断流。
 测试目录为 `/tmp/dexbot2-orin-sim.MjSRAg`，记录见 `graph.log`、`bridge.log` 和 `rt.log`。
+
+### Dexbot-2 固定底盘实机入口
+
+Orin 的 `dexbot2_real` 直接向 `/robot/joint_position_command` 发布，S600 保留
+`ros2_shm_bridge → SOEM RT`。台架启动前由操作者关闭旧 PICO 或 SDK 的命令发布者。
+给 S600 的更新版关节桥设置 `arm_observation:=true`。
+该参数扩展 `/robot/shm_status`，沿用两机安装的 `RobotCommand` 消息和 S600 当前共享内存协议。
+用 `upstream_stamp_ns` 及同序号的 `upstream_sample`、`accepted` 对照上游命令。
+`rt_ns`、`q48` 和 `csp_reference` 分别记录同一个 RT 样本的时间、实测角和臂位置参考。
+
+```bash
+# 观察 RT 状态。默认 command_enabled=false。
+ros2 run bindu_runtime dexbot2_real
+```
+
+现场构建使用 Orin 的 ROS 2 Humble 和对应 Python ABI。允许命令的启动配方须显式设置
+`command_enabled:=true` 和所选 RT 验证过的 14 路 `arm_kp_raw`。
+遥操作沿用 Bindu `vr_input`，配置 `runtime_mode=real`、`side=both`。
+固定底盘 MPC 只需提供本机编译的 `ocs2_bridge` 可执行路径，可用 `right_wrist_displacement_m`
+指定基座系右腕位移，默认位移为零。配套任务使用右手末端 frame 和双臂各七轴。
+每次切入 MPC 时从当前实测腕位姿起步，并以实测身体关节构型建立该轮模型。
+
+| Orin 私有服务 | 行为 |
+|---|---|
+| `prepare` | 检查 S600 处于干净的 Disarmed 状态后建立唯一发布端点，等待现场在 S600 本地接管。进入 Waiting 后才发送实测姿态的零力首帧，然后确认 14 臂轴进入 CSP 并观察到位置保持。 |
+| `teleop` / `mpc` | 从已确认的保持开始。换源先结束旧会话，以 RT 当前臂参考建立保持，观察到新的停稳窗口后，从实测开启新源。 |
+| `cancel` | 结束控制源，保留有反馈的 CSP 保持。 |
+| `release` | 若正在控制，先保持并观察停稳。随后撤掉发布端点，等待 S600 的 Disarmed 回执。下一轮仍由现场接管。 |
+
+源、反馈或驱动模式失效时撤掉发布端点。S600 按选定 RT 参数执行断流动作，故障后须重新启动 Orin 入口。
+控制服务支持 ROS 命名空间，同一台 S600 的设备话题仍由一个执行出口独占。
+软件报告的 CSP 保持、RT 释放回执和现场确认的物理停稳分别记录。
+
+2026-12-01，116 在独立 ROS 域用按 .118 协议编译的关节桥及无硬件 CSP 夹具完成接管、互切、取消、释放、
+重新接管和断流，并复验原共享内存模拟链路。实机协议验证日志见
+`116:/tmp/dexbot2-orin-sim.MjSRAg/real-protocol.8aE8Tr/graph.log`。
+现场依次确认双方编译和时间窗、48 路反馈、本地接管后的保持、小幅遥控、几何闭环、互切和停止，
+再比较实机的 Orin 目标、RT 参考和实测，判断插值与跟随延迟。
 
 ### 8.3.1 按需装配与现场转接
 

@@ -16,9 +16,8 @@ class Dexbot2Execution:
     post-handoff measurement. This layer never replays stored references.
     """
 
-    def __init__(self, profile, device, publish):
+    def __init__(self, profile, publish):
         self.profile = profile
-        self.device = device
         self.publish = publish
         self.arm_names = tuple(profile.groups['left_arm']) + tuple(profile.groups['right_arm'])
         self.session = None
@@ -81,7 +80,7 @@ class Dexbot2Execution:
             low, high = self.profile.limits[name]
             if not math.isfinite(position) or not low <= position <= high:
                 raise ValueError('DEXBOT2_TARGET_LIMIT:' + name)
-        self.publish(self.device.encode(reference))
+        self.publish(reference)
         self.reference = reference
         self.last_observed = observed
         self.last_progress = monotonic_now
