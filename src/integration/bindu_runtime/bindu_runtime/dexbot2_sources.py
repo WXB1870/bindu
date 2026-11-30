@@ -152,21 +152,23 @@ class Dexbot2Retreat:
 class Dexbot2MpcReference:
     stamp: float
     points: tuple
+    planar: tuple = ()
 
     @property
     def expires(self):
         return self.stamp + self.points[-1][0]
 
     @classmethod
-    def from_trajectory(cls, stamp, msg, base_frame):
-        if msg.header.frame_id != base_frame or tuple(msg.joint_names) != (RIGHT_WRIST_FRAME,):
+    def from_trajectory(cls, stamp, msg, reference_frame, *, planar_frame=None):
+        names = (RIGHT_WRIST_FRAME,) if planar_frame is None else (RIGHT_WRIST_FRAME, planar_frame)
+        if msg.header.frame_id != reference_frame or tuple(msg.joint_names) != names:
             raise ValueError('DEXBOT2_MPC_REFERENCE_FRAME')
         if len(msg.points) < 2:
             raise ValueError('DEXBOT2_MPC_REFERENCE_POINTS')
-        points = []
+        points, planar = [], []
         for point in msg.points:
             offset = point.time_from_start.sec + point.time_from_start.nanosec * 1e-9
-            if len(point.transforms) != 1 or offset < 0 or (points and offset <= points[-1][0]):
+            if len(point.transforms) != len(names) or offset < 0 or (points and offset <= points[-1][0]):
                 raise ValueError('DEXBOT2_MPC_REFERENCE_POINTS')
             transform = point.transforms[0]
             xyz = transform.translation.x, transform.translation.y, transform.translation.z
@@ -175,17 +177,37 @@ class Dexbot2MpcReference:
             if not length or not all(map(math.isfinite, (*xyz, length))):
                 raise ValueError('DEXBOT2_MPC_REFERENCE_POSE')
             points.append((offset, *xyz, *(v / length for v in quat)))
-        return cls(stamp, tuple(points))
+            if planar_frame is not None:
+                if len(point.velocities) != 2:
+                    raise ValueError('DEXBOT2_MPC_PLANAR_REFERENCE')
+                transform, speed = point.transforms[1], point.velocities[1]
+                p, q = transform.translation, transform.rotation
+                norm = math.hypot(q.z, q.w)
+                v, w = speed.linear.x, speed.angular.z
+                if (not norm or not all(map(math.isfinite, (p.x, p.y, norm, v, w))) or
+                        any((p.z, q.x, q.y, speed.linear.y, speed.linear.z, speed.angular.x, speed.angular.y))):
+                    raise ValueError('DEXBOT2_MPC_PLANAR_REFERENCE')
+                yaw = math.remainder(2. * math.atan2(q.z, q.w), math.tau)
+                if planar:
+                    previous = planar[-1][2]
+                    yaw = previous + math.remainder(yaw - previous, math.tau)
+                planar.append((p.x, p.y, yaw, v, w))
+        return cls(stamp, tuple(points), tuple(planar))
 
-    def solver_rows(self, origin, anchor=None):
+    def solver_rows(self, origin, anchor=None, *, base_yaw=None):
         shift = self.stamp - origin
         rows = [(shift + point[0], *point[1:]) for point in self.points]
+        if self.planar:
+            yaw = self.planar[0][2]
+            offset = base_yaw + math.remainder(yaw - base_yaw, math.tau) - yaw
+            rows = [(*row, x, y, yaw + offset, v, w)
+                    for row, (x, y, yaw, v, w) in zip(rows, self.planar)]
         if anchor is not None:
             rows = [(0., *anchor), *(row for row in rows if row[0] > 0)]
         continuous = []
         for row in rows:
-            if continuous and sum(a*b for a, b in zip(continuous[-1][-4:], row[-4:])) < 0:
-                row = (*row[:-4], *(-v for v in row[-4:]))
+            if continuous and sum(a*b for a, b in zip(continuous[-1][4:8], row[4:8])) < 0:
+                row = (*row[:4], *(-v for v in row[4:8]), *row[8:])
             continuous.append(row)
         return tuple(continuous)
 
@@ -194,7 +216,7 @@ class Dexbot2Mpc:
     """One outstanding OCS2 solve using measured q and a Cartesian horizon."""
 
     def __init__(self, command, command_joints, model_joints, *, context=None, reference=None, anchor=None,
-                 compliance=None, tracer=None, coupled_calf=False):
+                 compliance=None, tracer=None, coupled_calf=False, nominal_base=False):
         self.tracer = tracer
         mode = 'fixed-arm' if tracer is None else 'diffdrive'
         if len(command) != 8 or command[5] != mode:
@@ -214,6 +236,8 @@ class Dexbot2Mpc:
             args.extend(('--velocity-coupling', 'datui_joint', 'xiaotui_joint', '-.5'))
         if reference is not None:
             args.append('--reference-updates')
+        if nominal_base:
+            args.append('--base-reference')
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         os.set_blocking(self.process.stdin.fileno(), False)
         os.set_blocking(self.process.stdout.fileno(), False)
@@ -224,7 +248,7 @@ class Dexbot2Mpc:
 
     @classmethod
     def from_measured(cls, bridge, task, robot, measured, displacement, *, reference=None, compliance=None,
-                      tracer=None, base=None, waist=False):
+                      tracer=None, base=None, waist=False, nominal_base=False):
         import numpy as np
         import pinocchio as pin
 
@@ -265,6 +289,7 @@ class Dexbot2Mpc:
                              np.array([x, y, 0.]))
             pose = origin * pose
         quaternion = pin.Quaternion(pose.rotation).coeffs()
+        planar_anchor = (*base.pose, 0., 0.) if nominal_base else ()
         final = pose.translation + np.asarray(displacement)
         rows = [(0., pose.translation), (.5, final), (3., final)]
 
@@ -273,12 +298,12 @@ class Dexbot2Mpc:
         try:
             tree.write(path/'captured.urdf', encoding='unicode')
             (path/'reference.txt').write_text(''.join(
-                ' '.join(map(str, [t, *xyz, *quaternion])) + '\n' for t, xyz in rows))
+                ' '.join(map(str, [t, *xyz, *quaternion, *planar_anchor])) + '\n' for t, xyz in rows))
             args = [bridge, task, str(path/'captured.urdf'), str(path/'codegen'),
                     str(path/'reference.txt'), mode, str(track), str(speed)]
             source = cls(args, joints, joints + passive, context=context, reference=reference,
-                         anchor=(*pose.translation, *quaternion), compliance=compliance, tracer=tracer,
-                         coupled_calf=waist)
+                         anchor=(*pose.translation, *quaternion, *planar_anchor), compliance=compliance,
+                         tracer=tracer, coupled_calf=waist, nominal_base=nominal_base)
         except BaseException:
             directory.cleanup()
             raise
@@ -360,7 +385,8 @@ class Dexbot2Mpc:
                 if self.first_reference is None:
                     self.first_reference = reference
                 anchor = self.anchor if reference is self.first_reference else None
-                rows = reference.solver_rows(execution.started_at, anchor)
+                rows = reference.solver_rows(execution.started_at, anchor,
+                                             base_yaw=base.pose[2] if base else None)
                 if self.compliance is not None:
                     dx, dy, dz = self.compliance.offset(reference, feedback, load)
                     first = int(anchor is not None)

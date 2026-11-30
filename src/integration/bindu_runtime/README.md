@@ -603,6 +603,12 @@ Tracer 里程计放在 `tracer_odom_frame`，默认 `odom`。在线轨迹的 `jo
 用 `tracer_can_interface` 被动读取 `0x221` 运动反馈，向 `tracer_command_topic` 发布 `Twist`。
 默认话题为 `/odom` 和 `/cmd_vel`，CAN 接口默认 `can0`。
 
+`mpc_nominal_base:=true` 时，移动参考使用 `joint_names=[right_hand, base_link]`，第二项为
+`tracer_base_frame`。每点第二个变换填写 `tracer_odom_frame` 下的平面底盘位姿，第二个速度填写
+车体系 `linear.x` 与 `angular.z`。第一项继续表示腕部。两项共享轨迹源时间和有效期限。
+使用论文项目 `仿真闭环/自主全流程/ocs2_bridge.cpp` 构建支持在线 `--base-reference` 的桥接器。
+Orin 把腕部、底盘位姿和速度参考一起交给 OCS2，实际速度由求解器产生，并受同一轮速限制。
+
 只有移动 MPC 会话持有底盘发布端点。正常换源时先发零速，随后等待 S600 位置保持回执与 Tracer
 新 CAN 速度样本的停稳窗口，再开启新源。状态字段 `base_phase` 表示底盘停止确认。
 丢失有效 CAN 反馈时发零速并撤掉底盘发布端点，同时停止上身指令。

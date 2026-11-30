@@ -31,9 +31,12 @@ class Dexbot2Real(Dexbot2Node):
             'right_wrist_displacement_m', [0., 0., 0.], descriptor=readonly).value
         self.ocs2_bridge = self.declare_parameter('ocs2_bridge', '', descriptor=readonly).value
         mobile = self.declare_parameter('tracer_enabled', False, descriptor=readonly).value
+        self.nominal_base = self.declare_parameter('mpc_nominal_base', False, descriptor=readonly).value
         self.waist_enabled = self.declare_parameter('tracer_waist_enabled', False, descriptor=readonly).value
         if self.waist_enabled and not mobile:
             raise ValueError('DEXBOT2_WAIST_MPC_REQUIRES_TRACER')
+        if self.nominal_base and not mobile:
+            raise ValueError('DEXBOT2_NOMINAL_BASE_REQUIRES_TRACER')
         task_file = 'mpc_tracer_waist.info' if self.waist_enabled else (
             'mpc_tracer.info' if mobile else 'mpc_fixed_base_sim.info')
         task = str(self.robot.path.parent / task_file)
@@ -91,8 +94,10 @@ class Dexbot2Real(Dexbot2Node):
             return
         self.reference_after = stamp
         try:
-            frame = self.base.odom_frame if self.base is not None and source == 'mpc' else self.robot.base_frame
-            self.mpc_reference = Dexbot2MpcReference.from_trajectory(stamp, msg, frame)
+            mobile = self.base is not None and source == 'mpc'
+            frame = self.base.odom_frame if mobile else self.robot.base_frame
+            planar = self.base.base_frame if mobile and self.nominal_base else None
+            self.mpc_reference = Dexbot2MpcReference.from_trajectory(stamp, msg, frame, planar_frame=planar)
         except ValueError as exc:
             self.mpc_reference = None
             if self.phase == 'active':
@@ -299,7 +304,7 @@ class Dexbot2Real(Dexbot2Node):
         return Dexbot2Mpc.from_measured(
             self.ocs2_bridge, self._task(self.requested), self.robot, feedback.positions, self.displacement,
             reference=reference, compliance=self.compliance, tracer=tracer, base=base,
-            waist=self.waist_enabled and tracer is not None)
+            waist=self.waist_enabled and tracer is not None, nominal_base=self.nominal_base and tracer is not None)
 
     def _end_retreat(self, outcome):
         self._request_source('cancel')

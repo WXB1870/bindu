@@ -28,7 +28,8 @@ from soem_shm_control.msg import RobotCommand
 class Probe(Node):
     topic = '/robot/joint_position_command'
 
-    def __init__(self, right_arm_pdo=False, online_reference=False, compliance=False, tracer=False, waist=False):
+    def __init__(self, right_arm_pdo=False, online_reference=False, compliance=False, tracer=False, waist=False,
+                 nominal_base=False):
         super().__init__('dexbot2_csp_graph_probe')
         self.state, self.packets, self.positions = {}, [], []
         self.mode_seen = []
@@ -38,11 +39,12 @@ class Probe(Node):
         self.online_reference = online_reference or compliance or tracer
         self.tracer = tracer
         self.waist = waist
+        self.nominal_base = nominal_base
         if tracer:
             self.odom_pub = self.create_publisher(Odometry, '/odom', 5)
             self.create_subscription(Twist, '/cmd_vel', self.on_base_command, 5)
             self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_NONBLOCK)
-            self.base_pose = [1., -.3, .35]
+            self.base_pose = [1., -.3, math.pi - .004 if nominal_base else .35]
             self.base_commands = []
             self.base_tick = time.monotonic()
             self.can_feedback = True
@@ -170,6 +172,8 @@ class Probe(Node):
 
     def run_right_hand_release(self, fixture_pid, *, fixed_withdrawal=False, retreat=None):
         self.until(lambda: self.at('idle') and self.state.get('rt_state') == 1, 5., 'bridge ready')
+        self.until(lambda: any(n.node_name == 'soem_shm_bridge' for n in
+                               self.get_subscriptions_info_by_topic(self.topic)), 3., 'DDS bridge discovered')
         self.prepare_and_arm(fixture_pid)
         source = 'mpc' if self.tracer else 'teleop'
         self.request(source)
@@ -178,7 +182,8 @@ class Probe(Node):
         self.until(lambda: self.at('active', source, 1), 10., 'source owns exit')
         assert not self.open_right_hand().accepted
         if self.tracer:
-            self.until(lambda: any(abs(v) > .001 or abs(w) > .001 for _, v, w in self.base_commands),
+            self.until(lambda: any((v < -.001 and w > .001) if self.nominal_base else
+                                   (abs(v) > .001 or abs(w) > .001) for _, v, w in self.base_commands),
                        4., 'Tracer moved before release')
             self.can_feedback = False
         old_stamp = self.get_clock().now().to_msg()
@@ -348,7 +353,7 @@ class Probe(Node):
             x, y, yaw = self.base_pose
             mount = pin.rpy.rpyToMatrix(np.array([0., 0., yaw + np.pi/2]))
             pose = pin.SE3(mount, np.array([x, y, 0.])) * pose
-            xyz = pose.translation + [.015, .009, -.004]
+            xyz = pose.translation if self.nominal_base else pose.translation + [.015, .009, -.004]
         elif fixed:
             xyz = pose.translation - .008 * pose.rotation[:, 2]
         else:
@@ -361,8 +366,23 @@ class Probe(Node):
         msg.header.frame_id = "odom" if self.tracer and not fixed else robot.base_frame
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.joint_names = ['right_hand']
+        include_base = self.nominal_base and self.tracer and not fixed
+        if include_base:
+            msg.joint_names.append('base_link')
         for offset in (0, 250_000_000, 500_000_000):
             point = MultiDOFJointTrajectoryPoint(transforms=[deepcopy(target)])
+            if include_base:
+                # First base action in D's archived step-1152 output.
+                v, w = -.048339540090873254, .04499602340345393
+                heading = math.remainder(yaw + w * offset*1e-9, math.tau)
+                drive = Transform()
+                drive.translation.x = x + v/w * (math.sin(heading) - math.sin(yaw))
+                drive.translation.y = y - v/w * (math.cos(heading) - math.cos(yaw))
+                drive.rotation.z, drive.rotation.w = math.sin(heading/2), math.cos(heading/2)
+                speed = Twist()
+                speed.linear.x, speed.angular.z = v, w
+                point.transforms.append(drive)
+                point.velocities = [Twist(), speed]
             point.time_from_start.nanosec = offset
             msg.points.append(point)
         return msg
@@ -508,6 +528,7 @@ def main():
     parser.add_argument('--compliance', action='store_true')
     parser.add_argument('--tracer', action='store_true')
     parser.add_argument('--waist', action='store_true')
+    parser.add_argument('--nominal-base', action='store_true')
     args = parser.parse_args()
     name = Path(os.readlink(f'/proc/{args.fixture_pid}/exe')).name
     if (name != 'dexbot2_csp_fixture' or os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') != 'LOCALHOST' or
@@ -516,7 +537,7 @@ def main():
     rclpy.init()
     probe = Probe(right_arm_pdo=args.right_arm_pdo, online_reference=args.online_reference,
                   compliance=args.compliance, tracer=args.tracer or args.waist or args.fixed_withdrawal or args.retreat,
-                  waist=args.waist)
+                  waist=args.waist, nominal_base=args.nominal_base)
     try:
         if args.right_hand_release or args.fixed_withdrawal or args.retreat:
             probe.run_right_hand_release(args.fixture_pid, fixed_withdrawal=args.fixed_withdrawal, retreat=args.retreat)
