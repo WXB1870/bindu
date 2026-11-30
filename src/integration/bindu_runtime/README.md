@@ -560,8 +560,8 @@ Orin 在换源后的 CSP 保持中等待新参考，用实测腕位姿建立初�
 
 #### Dexbot-2 右臂 PDO 遥测
 
-右臂采样使用 S600 控制包 `e0a990a`。从该版本增量构建本机选定的 CSP RT 与关节桥，并在
-Orin 的 Humble 工作区用同版本 `soem_shm_control` 生成消息。RT 参数 `--right-arm-pdo`
+右臂采样使用项目配对的 S600 控制包。从同一版本构建本机选定的 CSP RT 与关节桥，并在
+Orin 的 Humble 工作区用对应的 `soem_shm_control` 生成消息。RT 参数 `--right-arm-pdo`
 开启独立共享内存快照，关节桥参数 `right_arm_pdo_topic:=/robot/right_arm_pdo`
 将最新样本通过 ROS 2 发布。关闭这两个选项即可按固定底盘配方运行。
 
@@ -569,6 +569,10 @@ Orin 的 Humble 工作区用同版本 `soem_shm_control` 生成消息。RT 参�
 状态字、有符号原始 `0x6077` 和逐轴有效位。整条样本共用 S600 RT 周期号、接纳样本号和单调时间戳。
 关节桥名义发布频率 250 Hz，使用源周期和时间戳判断间隔。全总线 WKC 无效或 RT 停止时有效位清零。
 S600 现场标定前，以原始计数记录，避免把计数解释为 N·m。
+
+最新版本同时带该快照的左臂、TiHu 四轴和右手位置，分组沿用 `RobotCommand` 顺序。
+不可用的机体观测及短暂失效的手指位置以 NaN 表示。移动估计还需把 Tracer 观测与该 RT 时钟对齐，
+并核对右手通道到估计模型关节的映射。
 
 116 用保存的现场协议头完成分片 CSP RT 的编译链接。Jazzy 固定底盘回归收到 1,520 条右臂样本，
 隔离 Humble 安装后收到 534 条。证据位于 `116:/tmp/dexbot2-orin-sim.MjSRAg/right-arm-pdo.hDML98/`。

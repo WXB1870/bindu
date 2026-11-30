@@ -206,10 +206,16 @@ class Probe(Node):
             msg.points.append(point)
         return msg
 
-    def check_right_arm_pdo(self):
+    def check_right_arm_pdo(self, fixture_pid):
         assert self.pdo, 'no right-arm samples at the Orin DDS subscriber'
         assert any(msg.valid_mask == 0x7e for msg in self.pdo)
         assert any(msg.valid_mask == 0x7f for msg in self.pdo)
+        assert list(self.pdo[0].body_position_rad) == [-.2, 0., 0., 0.]
+        assert list(self.pdo[0].left_arm_position_rad) == [0.] * 7
+        assert list(self.pdo[0].right_hand_position_rad) == [0.] * 15
+        os.kill(fixture_pid, signal.SIGUSR2)
+        self.until(lambda: all(math.isnan(v) for v in self.pdo[-1].right_hand_position_rad[:3]) and
+                   all(v == 0. for v in self.pdo[-1].right_hand_position_rad[3:]), 2., 'held hand stays unavailable')
         assert len({msg.session for msg in self.pdo}) == 1 and self.pdo[0].session
         for a, b in zip(self.pdo, self.pdo[1:]):
             assert a.rt_timestamp_ns < b.rt_timestamp_ns and a.cycle < b.cycle
@@ -349,7 +355,7 @@ def main():
     try:
         probe.run(args.fixture_pid)
         if args.right_arm_pdo:
-            probe.check_right_arm_pdo()
+            probe.check_right_arm_pdo(args.fixture_pid)
     finally:
         probe.destroy_node()
         rclpy.shutdown()
