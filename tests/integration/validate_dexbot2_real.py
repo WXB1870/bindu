@@ -285,10 +285,20 @@ class Probe(Node):
         cmd.epoch += 1
         cmd.stamp = self.get_clock().now().to_msg()
         cmd.duration, cmd.valid_for = .28, .4
-        if stop != 'reference_expired':
-            self.retreat_command = cmd
+        if stop == 'reference_expired':
+            horizon_pub = self.create_publisher(MultiDOFJointTrajectory, 'base/retreat_horizon', 1)
+            self.until(lambda: horizon_pub.get_subscription_count() == 1, 2., 'retreat horizon discovered')
+            horizon = MultiDOFJointTrajectory(joint_names=['base_link'])
+            horizon.header.frame_id = 'base_link'
+            horizon.header.stamp = self.get_clock().now().to_msg()
+            for offset, speed in [(0, -.012), (220_000_000, -.020), (420_000_000, 0.)]:
+                point = MultiDOFJointTrajectoryPoint(velocities=[Twist()])
+                point.time_from_start.nanosec = offset
+                point.velocities[0].linear.x = speed
+                horizon.points.append(point)
+            horizon_pub.publish(horizon)
         else:
-            self.retreat_pub.publish(cmd)
+            self.retreat_command = cmd
         self.until(lambda: self.at('active', 'base_retreat', 3) and len(self.base_commands) > before and
                    self.base_commands[-1][1] < 0., 3., 'base-only velocity starts')
         start = len(self.packets) - 1
@@ -299,6 +309,8 @@ class Probe(Node):
         assert self.count_publishers(self.topic) == 1 and not self.count_publishers('/cmd_vel')
         assert all(max(abs(a-b) for a, b in zip(p[:18], q)) < 1e-5 for _, p in self.packets[start:])
         assert self.base_commands[-1][1:] == (0., 0.)
+        if stop == 'reference_expired':
+            assert {round(v, 3) for _, v, _ in self.base_commands[before:]} >= {-.012, -.020, 0.}
         assert self.state['retreat']['distance_m'] >= .01 if stop == 'distance_reached' else (
             self.state['retreat']['distance_m'] < .01)
         print('PASS base retreat', stop, round(self.state['retreat']['distance_m'], 6), flush=True)

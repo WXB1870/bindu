@@ -1,4 +1,5 @@
 """Dexbot-2 sources reuse Bindu VR/IK and the existing OCS2 stdio bridge."""
+from bisect import bisect_right
 from dataclasses import dataclass
 import math
 import os
@@ -82,6 +83,17 @@ class Dexbot2Teleop:
 
 
 RIGHT_WRIST_FRAME = 'right_hand'
+
+
+@dataclass(frozen=True)
+class BaseVelocityPlan:
+    expires: float
+    times: tuple
+    velocities: tuple
+
+    def at(self, now):
+        index = bisect_right(self.times, now)
+        return self.velocities[index - 1] if index else None
 
 
 def measured_wrist(model, data, positions):

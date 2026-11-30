@@ -14,7 +14,7 @@ from bindu_interfaces.srv import GripperControl
 from .common import seconds, spin
 from .dexbot2_real_session import Dexbot2RealSession
 from .dexbot2_node import Dexbot2Node
-from .dexbot2_sources import Dexbot2Mpc, Dexbot2MpcReference, Dexbot2Retreat
+from .dexbot2_sources import BaseVelocityPlan, Dexbot2Mpc, Dexbot2MpcReference, Dexbot2Retreat
 from .dexbot2_tracer import Dexbot2Tracer
 
 
@@ -62,6 +62,7 @@ class Dexbot2Real(Dexbot2Node):
             raise ValueError('DEXBOT2_COMPLIANCE_BUNDLE_REQUIRES_FIXED_BASE')
         self.compliance = compliance_factory(self) if compliance_factory is not None else None
         self.base = tracer_factory(self) if mobile else None
+        self.base_observation = None
         self.retreat = None
         self.retreat_clear = False
         distance = self.declare_parameter('retreat_distance_m', 0., descriptor=readonly).value
@@ -73,6 +74,7 @@ class Dexbot2Real(Dexbot2Node):
             duration = self.declare_parameter('retreat_timeout_s', 0., descriptor=readonly).value
             self.retreat = Dexbot2Retreat(self.robot.urdf, self.base, axis, clearance, distance, duration)
             self.create_subscription(MotionCommand, 'base/retreat_velocity', self._on_retreat_reference, 1)
+            self.create_subscription(MultiDOFJointTrajectory, 'base/retreat_horizon', self._on_retreat_horizon, 1)
             self.create_service(Trigger, '~/base_retreat', lambda request, reply: self._select('base_retreat', reply))
         if mobile:
             fixed_task = str(self.robot.path.parent / 'mpc_fixed_base_sim.info')
@@ -112,14 +114,43 @@ class Dexbot2Real(Dexbot2Node):
         if not (self.reference_after < stamp <= now < stamp + msg.duration and
                 0. < msg.duration < msg.valid_for <= 10.):
             return
-        v, w = msg.velocity.linear.x, msg.velocity.angular.z
         if ((msg.schema_version, msg.runtime_mode, msg.mode, msg.resource_group) != (1, 'real', 'base_velocity', 'base') or
-                msg.resource_groups or msg.joint_names or msg.positions or msg.points or msg.rigid_reference or
-                any((msg.velocity.linear.y, msg.velocity.linear.z, msg.velocity.angular.x, msg.velocity.angular.y)) or
-                v > 0. or not all(map(math.isfinite, (v, w)))):
+                msg.resource_groups or msg.joint_names or msg.positions or msg.points or msg.rigid_reference):
+            return
+        velocity = self._retreat_velocity(msg.velocity)
+        if velocity is None:
             return
         self.reference_after = stamp
-        self.retreat.reference = stamp + msg.duration, (v, w)
+        self.retreat.reference = BaseVelocityPlan(stamp + msg.duration, (stamp,), (velocity,))
+
+    @staticmethod
+    def _retreat_velocity(twist):
+        v, w = twist.linear.x, twist.angular.z
+        if (v <= 0. and all(map(math.isfinite, (v, w))) and
+                not any((twist.linear.y, twist.linear.z, twist.angular.x, twist.angular.y))):
+            return v, w
+        return None
+
+    def _on_retreat_horizon(self, msg):
+        if self.requested != 'base_retreat' or (msg.header.frame_id, tuple(msg.joint_names)) != (
+                self.base.base_frame, (self.base.base_frame,)):
+            return
+        stamp, now = seconds(msg.header.stamp), self._now()
+        if not self.reference_after < stamp <= now or len(msg.points) < 2:
+            return
+        offsets, velocities = [], []
+        for point in msg.points:
+            offset = seconds(point.time_from_start)
+            velocity = self._retreat_velocity(point.velocities[0]) if len(point.velocities) == 1 else None
+            if velocity is None or not 0 <= offset <= 10. or (offsets and offset <= offsets[-1]):
+                return
+            offsets.append(offset)
+            velocities.append(velocity)
+        if not stamp + offsets[0] <= now < stamp + offsets[-1]:
+            return
+        self.reference_after = stamp
+        self.retreat.reference = BaseVelocityPlan(stamp + offsets[-1], tuple(stamp + t for t in offsets[:-1]),
+                                                   tuple(velocities[:-1]))
 
     def _retreat_epoch(self):
         return self.execution.epoch + (self.phase != 'active')
@@ -258,7 +289,7 @@ class Dexbot2Real(Dexbot2Node):
             ref = self.retreat.reference
             base = self.base.latest(now)
             clear = self.retreat_clear and self.base.still(base)
-            if ref is None or now >= ref[0] or not clear:
+            if ref is None or now >= ref.expires or not clear:
                 if self.base.pub is not None:
                     self._end_retreat('reference_expired' if clear else 'clearance_lost')
                 return False
@@ -314,19 +345,23 @@ class Dexbot2Real(Dexbot2Node):
         base = self.base.latest(now)
         if base is None:
             raise ValueError('DEXBOT2_TRACER_FEEDBACK_LOST')
-        expires, velocity = self.retreat.reference
+        ref = self.retreat.reference
+        velocity = ref.at(now)
         if self.retreat.progress(base):
             self._end_retreat('distance_reached')
         elif mono >= self.retreat.deadline:
             self._end_retreat('timeout')
-        elif now >= expires:
+        elif velocity is None or now >= ref.expires:
             self._end_retreat('reference_expired')
         elif self.execution.expired(mono):
             raise ValueError('DEXBOT2_SOURCE_INTERRUPTED')
         else:
-            self.execution.submit_retreat(self.execution.session, velocity, feedback.stamp, expires, now, mono)
+            self.execution.submit_retreat(self.execution.session, velocity, feedback.stamp, ref.expires, now, mono)
 
     def _advance(self, feedback, now, monotonic_now):
+        if self.nominal_base:
+            self.base_observation = None
+            self.base_observation = self.base.latest(now)
         if self.base is not None:
             self.base.step_stop(now, monotonic_now)
             if self.base.phase == 'unconfirmed' and self.phase != 'fault':
@@ -368,6 +403,10 @@ class Dexbot2Real(Dexbot2Node):
 
     def _device_report(self):
         report = {'base_phase': self.base.phase} if self.base is not None else {}
+        if self.nominal_base:
+            base = self.base_observation
+            report['base_observation'] = (dict(pose=base.pose, velocity=base.velocity,
+                                               stamp=base.stamp, can_stamp=base.can_stamp) if base else None)
         session = self.real_session
         if session.right_hand_release:
             ack = self.observer.sample.right_hand if self.observer.sample is not None else None
@@ -379,7 +418,8 @@ class Dexbot2Real(Dexbot2Node):
         if self.retreat is not None:
             report['retreat'] = dict(clearance_m=self.retreat.clearance, clear=self.retreat_clear,
                                      distance_m=self.retreat.distance, outcome=self.retreat.outcome,
-                                     epoch=self._retreat_epoch() if self.requested == 'base_retreat' else None)
+                                     epoch=self._retreat_epoch() if self.requested == 'base_retreat' else None,
+                                     selected_at=self.mpc_selected_at if self.requested == 'base_retreat' else None)
         return report
 
     def destroy_node(self):

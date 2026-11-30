@@ -464,7 +464,7 @@ S600 需要同时重建关节桥和现场所选的 CSP RT 目标。回执用现�
 
 ```bash
 s600_package='工控机_控制/src/ros2_shm_control'
-git diff --relative="$s600_package" efc5b20^ 7851797 -- \
+git diff --relative="$s600_package" efc5b20^ a12c8ec -- \
   "$s600_package/CMakeLists.txt" "$s600_package/ros2_shm_bridge.cpp" \
   "$s600_package/ipc_protocol.hpp" "$s600_package/ipc_mapping.hpp" \
   "$s600_package/right_arm_pdo.hpp" "$s600_package/msg/RightArmPdo.msg" \
@@ -638,6 +638,13 @@ D 工位可在右手回待机后选择 `mpc_fixed`，沿现场标定的手掌撤
 `angular.z`，由 Tracer 配方检查轮速。段在 `stamp + duration` 停止生效。距离按退让起始朝向投影。
 达到距离、速度段到期或退让总时限到达时，Orin 请求停车。完成条件为 `retreat.outcome="distance_reached"`
 并且 `base_phase="stopped"`。`retreat.distance_m` 是发起停车时的里程计进度。
+
+D 工位策略从 `base/retreat_horizon` 提交完整的剩余速度段。消息类型为
+`trajectory_msgs/msg/MultiDOFJointTrajectory`，`header.frame_id` 和唯一的 `joint_names` 项都填写
+`tracer_base_frame`，每点填一个车体系平面速度。每个速度保持到下一点，最后一点定义到期时刻。
+消息沿用图像源时间戳，必须晚于本次退让选择时间。Orin 按该时间采样和停止。
+启用 `mpc_nominal_base` 时，`~/state.base_observation` 提供已按时效接纳的里程计位姿、
+原始 CAN 速度和两者的时间，供上层策略构造观测。
 
 松灵 Humble 源码在收到 Twist 时写一帧命令，并以当前 ROS 时间发布来自 SDK 的缓存里程计。
 CAN 接收端超时由底盘固件处理。厂商手册给出 500 ms，现场要核对在用 SDK、固件和断流后的实际行为。
