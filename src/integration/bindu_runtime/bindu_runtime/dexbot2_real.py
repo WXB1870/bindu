@@ -1,4 +1,5 @@
 """Orin entry point for the existing S600 ROS 2 joint bridge."""
+import math
 import os
 import time
 
@@ -7,12 +8,13 @@ from std_srvs.srv import Trigger
 from trajectory_msgs.msg import MultiDOFJointTrajectory
 
 from bindu_hardware.dexbot2 import Dexbot2RtObserver
+from bindu_interfaces.msg import MotionCommand
 from bindu_interfaces.srv import GripperControl
 
 from .common import seconds, spin
 from .dexbot2_real_session import Dexbot2RealSession
 from .dexbot2_node import Dexbot2Node
-from .dexbot2_sources import Dexbot2Mpc, Dexbot2MpcReference
+from .dexbot2_sources import Dexbot2Mpc, Dexbot2MpcReference, Dexbot2Retreat
 from .dexbot2_tracer import Dexbot2Tracer
 
 
@@ -57,6 +59,18 @@ class Dexbot2Real(Dexbot2Node):
             raise ValueError('DEXBOT2_COMPLIANCE_BUNDLE_REQUIRES_FIXED_BASE')
         self.compliance = compliance_factory(self) if compliance_factory is not None else None
         self.base = tracer_factory(self) if mobile else None
+        self.retreat = None
+        self.retreat_clear = False
+        distance = self.declare_parameter('retreat_distance_m', 0., descriptor=readonly).value
+        if distance:
+            if self.base is None or not hand_release:
+                raise ValueError('DEXBOT2_RETREAT_REQUIRES_TRACER_AND_RIGHT_HAND_RELEASE')
+            axis = self.declare_parameter('retreat_axis_in_wrist', [0., 0., 0.], descriptor=readonly).value
+            clearance = self.declare_parameter('retreat_clearance_m', 0., descriptor=readonly).value
+            duration = self.declare_parameter('retreat_timeout_s', 0., descriptor=readonly).value
+            self.retreat = Dexbot2Retreat(self.robot.urdf, self.base, axis, clearance, distance, duration)
+            self.create_subscription(MotionCommand, 'base/retreat_velocity', self._on_retreat_reference, 1)
+            self.create_service(Trigger, '~/base_retreat', lambda request, reply: self._select('base_retreat', reply))
         if mobile:
             fixed_task = str(self.robot.path.parent / 'mpc_fixed_base_sim.info')
             self.mpc_fixed_task = self.declare_parameter('mpc_fixed_task', fixed_task, descriptor=readonly).value
@@ -85,6 +99,25 @@ class Dexbot2Real(Dexbot2Node):
                 self._abort(str(exc))
             else:
                 self.reason = str(exc)
+
+    def _on_retreat_reference(self, msg):
+        if self.requested != 'base_retreat' or msg.epoch != self._retreat_epoch():
+            return
+        stamp, now = seconds(msg.stamp), self._now()
+        if not (self.reference_after < stamp <= now < stamp + msg.duration and
+                0. < msg.duration < msg.valid_for <= 10.):
+            return
+        v, w = msg.velocity.linear.x, msg.velocity.angular.z
+        if ((msg.schema_version, msg.runtime_mode, msg.mode, msg.resource_group) != (1, 'real', 'base_velocity', 'base') or
+                msg.resource_groups or msg.joint_names or msg.positions or msg.points or msg.rigid_reference or
+                any((msg.velocity.linear.y, msg.velocity.linear.z, msg.velocity.angular.x, msg.velocity.angular.y)) or
+                v > 0. or not all(map(math.isfinite, (v, w)))):
+            return
+        self.reference_after = stamp
+        self.retreat.reference = stamp + msg.duration, (v, w)
+
+    def _retreat_epoch(self):
+        return self.execution.epoch + (self.phase != 'active')
 
     def _observe_status(self, msg):
         try:
@@ -159,9 +192,18 @@ class Dexbot2Real(Dexbot2Node):
         if requested == self.requested and not release and (
                 requested or session.phase in ('idle', 'holding', 'fault', 'releasing')):
             return
+        if requested == 'base_retreat' and (self.phase, self.requested, self.retreat_clear) != (
+                'active', 'mpc_fixed', True):
+            raise ValueError('DEXBOT2_RETREAT_REQUIRES_MEASURED_WRIST_CLEARANCE')
         now, mono = self._now(), time.monotonic()
         if self.base is not None:
             self.base.stop(now, mono)
+        if self.retreat is not None:
+            self.retreat.reference = None
+            if requested == 'base_retreat':
+                self.retreat.distance, self.retreat.outcome = None, 'waiting'
+            elif self.requested == 'base_retreat':
+                self.retreat.outcome = 'cancelled'
         self.requested = requested
         self.mpc_reference = None
         self.reference_after = self.mpc_selected_at = self.hand_request_after = now
@@ -194,6 +236,8 @@ class Dexbot2Real(Dexbot2Node):
     def _abort(self, reason):
         if self.base is not None:
             self.base.stop(self._now(), time.monotonic(), fault=True)
+        if self.requested == 'base_retreat':
+            self.retreat.outcome = 'fault'
         super()._abort(reason)
         self.real_session.phase = self.phase = 'fault'
 
@@ -205,6 +249,20 @@ class Dexbot2Real(Dexbot2Node):
             raise ValueError('DEXBOT2_CONFIGURE_OCS2_BRIDGE_AND_TASK')
 
     def _ready(self, now, feedback):
+        if self.requested == 'base_retreat':
+            ref = self.retreat.reference
+            base = self.base.latest(now)
+            clear = self.retreat_clear and self.base.still(base)
+            if ref is None or now >= ref[0] or not clear:
+                if self.base.pub is not None:
+                    self._end_retreat('reference_expired' if clear else 'clearance_lost')
+                return False
+            if self.base.pub is None:
+                self.base.open(base)
+            if self.base.ready():
+                self.retreat.begin(base, time.monotonic())
+                return True
+            return False
         mobile = self.base is not None and self.requested == 'mpc'
         base = None
         if mobile:
@@ -243,14 +301,45 @@ class Dexbot2Real(Dexbot2Node):
             reference=reference, compliance=self.compliance, tracer=tracer, base=base,
             waist=self.waist_enabled and tracer is not None)
 
+    def _end_retreat(self, outcome):
+        self._request_source('cancel')
+        self.retreat.outcome = outcome
+
+    def _advance_retreat(self, feedback, now, mono):
+        base = self.base.latest(now)
+        if base is None:
+            raise ValueError('DEXBOT2_TRACER_FEEDBACK_LOST')
+        expires, velocity = self.retreat.reference
+        if self.retreat.progress(base):
+            self._end_retreat('distance_reached')
+        elif mono >= self.retreat.deadline:
+            self._end_retreat('timeout')
+        elif now >= expires:
+            self._end_retreat('reference_expired')
+        elif self.execution.expired(mono):
+            raise ValueError('DEXBOT2_SOURCE_INTERRUPTED')
+        else:
+            self.execution.submit_retreat(self.execution.session, velocity, feedback.stamp, expires, now, mono)
+
     def _advance(self, feedback, now, monotonic_now):
         if self.base is not None:
             self.base.step_stop(now, monotonic_now)
             if self.base.phase == 'unconfirmed' and self.phase != 'fault':
                 self._abort('DEXBOT2_TRACER_STOP_UNCONFIRMED')
         previous = self.real_session.phase
+        hand_before = self.real_session.hand_outcome
         self.real_session.step(feedback, monotonic_now)
         self.phase = self.real_session.phase
+        if self.retreat is not None:
+            hand_reached = self.real_session.hand_outcome == 'reached'
+            if hand_reached and hand_before != 'reached':
+                self.retreat.capture(feedback, self.base.latest(now))
+            if hand_reached and (self.requested == 'mpc_fixed' or
+                                 (self.requested == 'base_retreat' and self.phase != 'active')):
+                self.retreat_clear = self.retreat.observe_clearance(feedback, self.base.latest(now))
+            else:
+                self.retreat_clear = False
+                self.retreat.clear_since = 0
         if previous != self.phase:
             if self.phase == 'holding':
                 self.hand_request_after = now
@@ -261,6 +350,9 @@ class Dexbot2Real(Dexbot2Node):
             self._begin_source(feedback, now, monotonic_now)
             self.real_session.phase = self.phase
         elif self.phase == 'active':
+            if self.requested == 'base_retreat':
+                self._advance_retreat(feedback, now, monotonic_now)
+                return
             if self.requested == 'mpc_fixed':
                 base = self.base.latest(now)
                 if base is None:
@@ -279,6 +371,10 @@ class Dexbot2Real(Dexbot2Node):
         if self.reference_topic and self.requested in ('mpc', 'mpc_fixed'):
             report.update(mpc_selected_at=self.mpc_selected_at,
                           mpc_applied_reference=self.mpc.applied_reference if self.mpc is not None else None)
+        if self.retreat is not None:
+            report['retreat'] = dict(clearance_m=self.retreat.clearance, clear=self.retreat_clear,
+                                     distance_m=self.retreat.distance, outcome=self.retreat.outcome,
+                                     epoch=self._retreat_epoch() if self.requested == 'base_retreat' else None)
         return report
 
     def destroy_node(self):

@@ -28,7 +28,7 @@ class Dexbot2Execution:
         self.last_progress = 0.
 
     def begin(self, mode, feedback, now, monotonic_now, *, joints=None):
-        if self.session is not None or mode not in ('teleop', 'mpc'):
+        if self.session is not None or mode not in ('teleop', 'mpc', 'base_retreat'):
             raise ValueError('DEXBOT2_BEGIN_STATE')
         self.reference = {name: feedback.positions[name] for name in (self.arm_names if joints is None else joints)}
         self.started_at = self.last_observed = now
@@ -75,6 +75,10 @@ class Dexbot2Execution:
             reference[name] = min(high, max(low, position))
         self._submit(reference, observed, monotonic_now, base_velocity)
         return True
+
+    def submit_retreat(self, session, velocity, observed, valid_until, now, monotonic_now):
+        if self._current(session, 'base_retreat', observed, valid_until, now, monotonic_now):
+            self._submit(self.reference, observed, monotonic_now, velocity)
 
     def _submit(self, reference, observed, monotonic_now, base_velocity=None):
         for name, position in reference.items():

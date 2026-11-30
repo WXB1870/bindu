@@ -20,7 +20,7 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from trajectory_msgs.msg import MultiDOFJointTrajectory, MultiDOFJointTrajectoryPoint
 
-from bindu_interfaces.msg import VRInput
+from bindu_interfaces.msg import MotionCommand, VRInput
 from bindu_interfaces.srv import GripperControl
 from soem_shm_control.msg import RobotCommand
 
@@ -53,6 +53,7 @@ class Probe(Node):
                                      lambda msg: self.offsets.append(msg.vector), qos_profile_sensor_data)
         self.reference = None
         self.fixed_reference = None
+        self.retreat_command = None
         self.next_reference_at = 0.
         if self.online_reference:
             self.reference_pub = self.create_publisher(MultiDOFJointTrajectory, 'mpc/reference', 1)
@@ -123,6 +124,9 @@ class Probe(Node):
             if self.fixed_reference is not None:
                 self.fixed_reference.header.stamp = self.get_clock().now().to_msg()
                 self.fixed_reference_pub.publish(self.fixed_reference)
+            if self.retreat_command is not None:
+                self.retreat_command.stamp = self.get_clock().now().to_msg()
+                self.retreat_pub.publish(self.retreat_command)
             self.next_reference_at = now + .10
         if not self.feed:
             return
@@ -164,7 +168,7 @@ class Probe(Node):
         self.destroy_client(client)
         return future.result()
 
-    def run_right_hand_release(self, fixture_pid, *, fixed_withdrawal=False):
+    def run_right_hand_release(self, fixture_pid, *, fixed_withdrawal=False, retreat=None):
         self.until(lambda: self.at('idle') and self.state.get('rt_state') == 1, 5., 'bridge ready')
         self.prepare_and_arm(fixture_pid)
         source = 'mpc' if self.tracer else 'teleop'
@@ -197,8 +201,8 @@ class Probe(Node):
         latched = [q for action, q in self.hand_packets if action == [0, 1]]
         assert latched and all(q == [.1, .13, -.02] * 5 for q in latched)
 
-        if fixed_withdrawal:
-            self.run_fixed_withdrawal()
+        if fixed_withdrawal or retreat:
+            self.run_fixed_withdrawal(retreat)
             return
         self.request('teleop')
         self.until(lambda: self.at('active', 'teleop', 2), 5., 'source resumes after standby')
@@ -220,13 +224,15 @@ class Probe(Node):
         self.until(lambda: self.at('idle') and not self.count_publishers(self.topic), 4., 'new stream released')
         print('PASS right hand: terminal standby, cancellation, and no replay across RT sessions', flush=True)
 
-    def run_fixed_withdrawal(self):
+    def run_fixed_withdrawal(self, retreat=None):
         self.fixed_reference_pub = self.create_publisher(MultiDOFJointTrajectory, 'mpc/fixed_reference', 1)
         self.request('mpc_fixed')
         self.until(lambda: self.at('holding', 'mpc_fixed', 1), 4., 'fixed source awaiting its own reference')
         before = len(self.positions)
         self.until(lambda: len(self.positions) > before + 25, 3., 'old mobile stream cannot start fixed MPC')
         assert self.at('holding', 'mpc_fixed', 1) and not self.count_publishers('/cmd_vel')
+        if retreat:
+            self.request('base_retreat', success=False)
         _, pose = self.measured_wrist()
         backwards = -pose.rotation[:, 2]
         start = pose.translation.copy()
@@ -242,11 +248,55 @@ class Probe(Node):
         print('Measured palm-axis withdrawal (m)', round(withdrawn(), 6), flush=True)
         assert self.positions[-1][14:18] == body and tuple(self.base_pose) == base
         assert not self.count_publishers('/cmd_vel') and self.count_publishers(self.topic) == 1
+        if retreat:
+            self.run_retreat(retreat)
+            return
         self.can_feedback = False
         self.until(lambda: self.at('fault') and self.state['reason'] == 'DEXBOT2_FIXED_BASE_FEEDBACK_LOST' and
                    not self.count_publishers(self.topic) and self.state['rt_state'] == 1,
                    5., 'loss of Tracer observation stops withdrawal and releases RT')
         print('PASS fixed-base withdrawal after the right-hand action', flush=True)
+
+    def run_retreat(self, stop):
+        self.retreat_pub = self.create_publisher(MotionCommand, 'base/retreat_velocity', 1)
+        self.until(lambda: self.state['retreat']['clear'], 5., 'measured palm clearance established')
+        old_stamp = self.get_clock().now().to_msg()
+        before = len(self.base_commands)
+        self.request('base_retreat')
+        self.until(lambda: self.at('holding', 'base_retreat', 2), 4., 'upper body holds before base retreat')
+        cmd = MotionCommand(schema_version=1, runtime_mode='real', mode='base_velocity', resource_group='base',
+                            epoch=self.state['retreat']['epoch'], stamp=old_stamp, duration=.6, valid_for=.8)
+        cmd.velocity.linear.x = -.028
+        self.retreat_pub.publish(cmd)
+        count = len(self.positions)
+        self.until(lambda: len(self.positions) > count + 9, 2., 'pre-selection command ignored')
+        assert self.at('holding', 'base_retreat', 2) and len(self.base_commands) == before
+        cmd.epoch -= 1
+        cmd.stamp = self.get_clock().now().to_msg()
+        self.retreat_pub.publish(cmd)
+        count = len(self.positions)
+        self.until(lambda: len(self.positions) > count + 14, 2., 'old retreat commands ignored')
+        assert self.at('holding', 'base_retreat', 2) and len(self.base_commands) == before
+        cmd.epoch += 1
+        cmd.stamp = self.get_clock().now().to_msg()
+        cmd.duration, cmd.valid_for = .28, .4
+        if stop != 'reference_expired':
+            self.retreat_command = cmd
+        else:
+            self.retreat_pub.publish(cmd)
+        self.until(lambda: self.at('active', 'base_retreat', 3) and len(self.base_commands) > before and
+                   self.base_commands[-1][1] < 0., 3., 'base-only velocity starts')
+        start = len(self.packets) - 1
+        q = self.packets[start][1][:18]
+        self.until(lambda: self.at('holding') and self.state['requested'] is None and
+                   self.state['base_phase'] == 'stopped' and self.state['retreat']['outcome'] == stop,
+                   5., 'retreat ended with measured base stop and CSP hold')
+        assert self.count_publishers(self.topic) == 1 and not self.count_publishers('/cmd_vel')
+        assert all(max(abs(a-b) for a, b in zip(p[:18], q)) < 1e-5 for _, p in self.packets[start:])
+        assert self.base_commands[-1][1:] == (0., 0.)
+        assert self.state['retreat']['distance_m'] >= .01 if stop == 'distance_reached' else (
+            self.state['retreat']['distance_m'] < .01)
+        print('PASS base retreat', stop, round(self.state['retreat']['distance_m'], 6), flush=True)
 
     def at(self, phase, name=None, epoch=None):
         return (self.state.get('phase') == phase and
@@ -453,6 +503,7 @@ def main():
     parser.add_argument('--right-arm-pdo', action='store_true')
     parser.add_argument('--right-hand-release', action='store_true')
     parser.add_argument('--fixed-withdrawal', action='store_true')
+    parser.add_argument('--retreat', choices=('distance_reached', 'reference_expired', 'timeout'))
     parser.add_argument('--online-reference', action='store_true')
     parser.add_argument('--compliance', action='store_true')
     parser.add_argument('--tracer', action='store_true')
@@ -464,11 +515,11 @@ def main():
         raise SystemExit('Only run this test with the no-hardware CSP fixture in an isolated ROS domain')
     rclpy.init()
     probe = Probe(right_arm_pdo=args.right_arm_pdo, online_reference=args.online_reference,
-                  compliance=args.compliance, tracer=args.tracer or args.waist or args.fixed_withdrawal,
+                  compliance=args.compliance, tracer=args.tracer or args.waist or args.fixed_withdrawal or args.retreat,
                   waist=args.waist)
     try:
-        if args.right_hand_release or args.fixed_withdrawal:
-            probe.run_right_hand_release(args.fixture_pid, fixed_withdrawal=args.fixed_withdrawal)
+        if args.right_hand_release or args.fixed_withdrawal or args.retreat:
+            probe.run_right_hand_release(args.fixture_pid, fixed_withdrawal=args.fixed_withdrawal, retreat=args.retreat)
         else:
             probe.run(args.fixture_pid)
         if args.right_arm_pdo:

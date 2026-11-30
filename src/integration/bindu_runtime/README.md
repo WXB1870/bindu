@@ -621,6 +621,18 @@ Tracer 里程计放在 `tracer_odom_frame`，默认 `odom`。在线轨迹的 `jo
 D 工位可在右手回待机后选择 `mpc_fixed`，沿现场标定的手掌撤离轴提交腕部目标。任务在实测腕姿上
 确认撤离量。116 用实际 OCS2 和软件夹具验证了该顺序，证据见 `116:/tmp/dexbot2-orin-sim.MjSRAg/fixed-withdrawal.YKNJjH/tracer-graph.log`。
 
+设置正值 `retreat_distance_m` 后可使用 `~/base_retreat`。同时配置 `retreat_timeout_s`、
+`retreat_clearance_m` 和 `retreat_axis_in_wrist`。Orin 记录右手到位并回待机时的实测腕姿。
+从 `mpc_fixed` 进入退让前，实测轴向位移须达到配置距离并持续 100 ms。退让时上身继续通过同一个
+`RobotCommand` 发布者保持，只有 Tracer 消费速度参考。
+
+任务在 `base/retreat_velocity` 发送 `bindu_interfaces/msg/MotionCommand`，填写 schema 1、
+`runtime_mode="real"`、`mode="base_velocity"`、`resource_group="base"`、`~/state.retreat.epoch`，
+并保留源 `stamp`。每段满足 `0 < duration < valid_for <= 10` 秒，速度分量为非正 `linear.x` 和
+`angular.z`，由 Tracer 配方检查轮速。段在 `stamp + duration` 停止生效。距离按退让起始朝向投影。
+达到距离、速度段到期或退让总时限到达时，Orin 请求停车。完成条件为 `retreat.outcome="distance_reached"`
+并且 `base_phase="stopped"`。`retreat.distance_m` 是发起停车时的里程计进度。
+
 松灵 Humble 源码在收到 Twist 时写一帧命令，并以当前 ROS 时间发布来自 SDK 的缓存里程计。
 CAN 接收端超时由底盘固件处理。厂商手册给出 500 ms，现场要核对在用 SDK、固件和断流后的实际行为。
 [厂商驱动](https://github.com/agilexrobotics/tracer_ros2/blob/humble/tracer_base/include/tracer_base/tracer_messenger.hpp)

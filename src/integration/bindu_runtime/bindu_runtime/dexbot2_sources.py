@@ -84,6 +84,70 @@ class Dexbot2Teleop:
 RIGHT_WRIST_FRAME = 'right_hand'
 
 
+def measured_wrist(model, data, positions):
+    import numpy as np
+    import pinocchio as pin
+
+    q = np.zeros(model.nq)
+    for name, value in positions.items():
+        q[model.joints[model.getJointId(name)].idx_q] = value
+    pin.framesForwardKinematics(model, data, q)
+    return data.oMf[model.getFrameId(RIGHT_WRIST_FRAME)]
+
+
+class Dexbot2Retreat:
+    """Measured palm clearance and bounded Tracer-only withdrawal."""
+
+    def __init__(self, urdf, tracer, axis, clearance, distance, duration):
+        import numpy as np
+        import pinocchio as pin
+
+        if (len(axis) != 3 or not all(map(math.isfinite, (*axis, clearance, distance, duration))) or
+                not min(clearance, distance, duration, math.hypot(*axis)) > 0.):
+            raise ValueError('DEXBOT2_CONFIGURE_RETREAT_CLEARANCE_AXIS_DISTANCE_AND_DURATION')
+        self.np, self.pin = np, pin
+        self.model = pin.buildModelFromUrdf(str(urdf))
+        self.data = self.model.createData()
+        self.tracer = tracer
+        self.axis = np.asarray(axis) / math.hypot(*axis)
+        self.clearance_required, self.distance_required, self.duration = clearance, distance, duration
+        self.anchor = None
+        self.clearance = None
+        self.clear_since = 0
+        self.reference = None
+        self.origin = self.distance = self.outcome = None
+
+    def wrist_in_odom(self, positions, base):
+        x, y, yaw = base.pose
+        mount = self.pin.rpy.rpyToMatrix(self.np.array([0., 0., yaw + self.tracer.cad_yaw]))
+        return self.pin.SE3(mount, self.np.array([x, y, 0.])) * measured_wrist(self.model, self.data, positions)
+
+    def capture(self, sample, base):
+        self.anchor = self.wrist_in_odom(sample.positions, base) if self.tracer.still(base) else None
+        self.clearance, self.clear_since = None, 0
+
+    def observe_clearance(self, sample, base):
+        if self.anchor is None or not self.tracer.still(base):
+            self.clearance, self.clear_since = None, 0
+            return False
+        point = self.wrist_in_odom(sample.positions, base).translation
+        self.clearance = float((point - self.anchor.translation) @ (self.anchor.rotation @ self.axis))
+        if self.clearance < self.clearance_required:
+            self.clear_since = 0
+        else:
+            self.clear_since = self.clear_since or sample.rt_ns
+        return bool(self.clear_since and sample.rt_ns - self.clear_since >= 100_000_000)
+
+    def begin(self, base, monotonic_now):
+        self.origin, self.deadline = base.pose, monotonic_now + self.duration
+        self.distance, self.outcome = 0., 'active'
+
+    def progress(self, base):
+        x, y, yaw = self.origin
+        self.distance = ((x - base.pose[0]) * math.cos(yaw) + (y - base.pose[1]) * math.sin(yaw))
+        return self.distance >= self.distance_required
+
+
 @dataclass(frozen=True)
 class Dexbot2MpcReference:
     stamp: float
@@ -185,12 +249,8 @@ class Dexbot2Mpc:
 
         # Fold the measured rotations of joints removed by the task into their origins.
         model = pin.buildModelFromUrdf(str(robot.urdf))
-        q = np.zeros(model.nq)
-        for name, position in measured.items():
-            q[model.joints[model.getJointId(name)].idx_q] = position
         state = model.createData()
-        pin.framesForwardKinematics(model, state, q)
-        pose = state.oMf[model.getFrameId(RIGHT_WRIST_FRAME)]
+        pose = measured_wrist(model, state, measured)
         mode, track, speed = 'fixed-arm', 1., 1.
         if tracer is not None:
             mode, track, speed = 'diffdrive', tracer.track, tracer.wheel_cap
