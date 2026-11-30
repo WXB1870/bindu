@@ -224,17 +224,24 @@ class Dexbot2MpcReference:
         return tuple(continuous)
 
 
+def gated_motion_rows(rows, posture, gates, weight):
+    rates = (0.,) * len(posture)
+    return tuple((*row[:-2], *posture, gate, weight, *row[-2:], *rates)
+                 for row, gate in zip(rows, gates))
+
+
 class Dexbot2Mpc:
     """One outstanding OCS2 solve using measured q and a Cartesian horizon."""
 
     def __init__(self, command, command_joints, model_joints, *, context=None, reference=None, anchor=None,
-                 compliance=None, tracer=None, coupled_calf=False, nominal_base=False):
+                 compliance=None, tracer=None, coupled_calf=False, nominal_base=False, gated_motion=None):
         self.tracer = tracer
         mode = 'fixed-arm' if tracer is None else 'diffdrive'
         if len(command) != 8 or command[5] != mode:
             raise ValueError('DEXBOT2_MPC_BRIDGE_MODE')
         self.reference = reference
         self.compliance = compliance
+        self.gated_motion = gated_motion
         self.anchor = anchor
         self.first_reference = None
         self.applied_reference = None
@@ -249,7 +256,7 @@ class Dexbot2Mpc:
         if reference is not None:
             args.append('--reference-updates')
         if nominal_base:
-            args.append('--base-reference')
+            args.append('--gated' if gated_motion is not None else '--base-reference')
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         os.set_blocking(self.process.stdin.fileno(), False)
         os.set_blocking(self.process.stdout.fileno(), False)
@@ -266,6 +273,9 @@ class Dexbot2Mpc:
 
         if len(displacement) != 3 or not all(math.isfinite(value) for value in displacement):
             raise ValueError('DEXBOT2_MPC_WRIST_DISPLACEMENT')
+        gated_motion = getattr(compliance, 'motion_reference', None)
+        if gated_motion is not None and not (nominal_base and waist and reference is not None):
+            raise ValueError('DEXBOT2_MPC_GATED_MOTION_REQUIRES_NOMINAL_BASE_AND_WAIST')
         joints = tuple(robot.active_joints)
         passive = ()
         if waist:
@@ -303,19 +313,22 @@ class Dexbot2Mpc:
         quaternion = pin.Quaternion(pose.rotation).coeffs()
         planar_anchor = (*base.pose, 0., 0.) if nominal_base else ()
         final = pose.translation + np.asarray(displacement)
-        rows = [(0., pose.translation), (.5, final), (3., final)]
+        rows = [(t, *xyz, *quaternion, *planar_anchor) for t, xyz in ((0., pose.translation), (.5, final), (3., final))]
+        if gated_motion is not None:
+            posture = tuple(measured[name] for name in model.names if name in joints + passive)
+            rows = gated_motion_rows(rows, posture, (0.,) * len(rows), 0.)
 
         directory = TemporaryDirectory(prefix='dexbot2-ocs2-')
         path = Path(directory.name)
         try:
             tree.write(path/'captured.urdf', encoding='unicode')
             (path/'reference.txt').write_text(''.join(
-                ' '.join(map(str, [t, *xyz, *quaternion, *planar_anchor])) + '\n' for t, xyz in rows))
+                ' '.join(map(str, row)) + '\n' for row in rows))
             args = [bridge, task, str(path/'captured.urdf'), str(path/'codegen'),
                     str(path/'reference.txt'), mode, str(track), str(speed)]
             source = cls(args, joints, joints + passive, context=context, reference=reference,
                          anchor=(*pose.translation, *quaternion, *planar_anchor), compliance=compliance,
-                         tracer=tracer, coupled_calf=waist, nominal_base=nominal_base)
+                         tracer=tracer, coupled_calf=waist, nominal_base=nominal_base, gated_motion=gated_motion)
         except BaseException:
             directory.cleanup()
             raise
@@ -404,6 +417,9 @@ class Dexbot2Mpc:
                     offsets = self.compliance.offsets_at(reference, feedback, load, [row[1:4] for row in rows[first:]])
                     rows = rows[:first] + tuple((t, x+dx, y+dy, z+dz, *target)
                                                for (t, x, y, z, *target), (dx, dy, dz) in zip(rows[first:], offsets))
+                if self.gated_motion is not None:
+                    posture, gates, weight = self.gated_motion(rows, self.names, self.anchor[3:7], values[0])
+                    rows = gated_motion_rows(rows, posture, gates, weight)
                 values.extend((len(rows), *(value for row in rows for value in row)))
                 deadline = min(deadline, reference.expires)
             line = (' '.join(map(str, values)) + '\n').encode()

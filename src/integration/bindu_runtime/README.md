@@ -596,6 +596,8 @@ S600 现场标定前，以原始计数记录，避免把计数解释为 N·m。
 
 D 工位的移动顺应也从上述入口装配。移动配方以同周期 PDO 姿态和对应的 Tracer 观测估计载荷，
 将沿柜门铰链径向的修正加入移动 MPC 的腕部参考。切换到固定底盘撤腕时结束该轮补偿。
+移动顺应配置启用 `support_posture` 后，Orin 使用 OCS2 桥的 `--gated` 协议，在同一参考中携带
+底盘目标和具名关节姿态代价。该选项要求 `mpc_nominal_base` 和 `tracer_waist_enabled`。
 
 #### Dexbot-2 Tracer 联动
 
