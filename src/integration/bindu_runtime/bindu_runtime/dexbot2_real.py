@@ -386,7 +386,10 @@ class Dexbot2Real(Dexbot2Node):
                            'holding': 'RT_CSP_HOLD_OBSERVED'}.get(self.phase, self.reason)
         base_stopping = self.base is not None and self.base.phase == 'stopping'
         if self.phase == 'holding' and self.requested and not base_stopping and self._ready(now, feedback):
-            self._begin_source(feedback, now, monotonic_now)
+            # OCS2 observes measured joints. Integrate its velocity from the current
+            # RT hold so that taking over preserves the position setpoint under load.
+            positions = feedback.reference if self.requested in ('mpc', 'mpc_fixed') else feedback.positions
+            self._begin_source(positions, now, monotonic_now)
             self.real_session.phase = self.phase
         elif self.phase == 'active':
             if self.requested == 'base_retreat':

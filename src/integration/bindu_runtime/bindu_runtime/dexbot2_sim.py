@@ -120,7 +120,7 @@ class Dexbot2Simulation(Dexbot2Node):
             if (self.first_sent and feedback.stamp > self.first_sent and status.state == 3 and
                     status.arm_mode == 0 and status.accepted > self.first_sample):
                 self.device.capture()
-                self._begin_source(feedback, now, monotonic_now)
+                self._begin_source(feedback.positions, now, monotonic_now)
                 return
             if not self.first_sent:
                 self.device.capture()

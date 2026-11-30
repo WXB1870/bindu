@@ -36,7 +36,7 @@ class Dexbot2ExecutionTests(unittest.TestCase):
         feedback = self.capture(1., .1)
         self.assertAlmostEqual(feedback.positions['xiaotui_joint'], .1)
         self.assertEqual(feedback.status.accepted, 2)
-        teleop = self.execution.begin('teleop', feedback, 1., 10.)
+        teleop = self.execution.begin('teleop', feedback.positions, 1., 10.)
         self.assertTrue(self.execution.submit_teleop(
             teleop, {'left_joint1': .12}, 1.01, 1.1, 1.02, 10.02))
         self.assertEqual(len(self.sent[-1]), 48)
@@ -47,7 +47,7 @@ class Dexbot2ExecutionTests(unittest.TestCase):
         self.execution.end()
         self.assertFalse(self.execution.submit_teleop(
             teleop, {'left_joint1': .2}, 1.03, 1.1, 1.04, 10.04))
-        mpc = self.execution.begin('mpc', self.capture(2., .13, body=-.3), 2., 20.)
+        mpc = self.execution.begin('mpc', self.capture(2., .13, body=-.3).positions, 2., 20.)
         self.assertFalse(self.execution.submit_teleop(
             teleop, {'left_joint1': .3}, 2.01, 2.1, 2.02, 20.02))
         speeds = dict.fromkeys(self.execution.arm_names, 0.)
@@ -57,7 +57,7 @@ class Dexbot2ExecutionTests(unittest.TestCase):
         self.assertEqual(self.sent[-1][14], -.3)
 
         self.execution.end()
-        new_teleop = self.execution.begin('teleop', self.capture(3., .15), 3., 30.)
+        new_teleop = self.execution.begin('teleop', self.capture(3., .15).positions, 3., 30.)
         self.assertFalse(self.execution.submit_mpc(mpc, speeds, 3.02, 3.1, 3.03, 30.03))
         self.assertFalse(self.execution.submit_teleop(
             teleop, {'left_joint1': .25}, 3.02, 3.1, 3.03, 30.03))
@@ -75,7 +75,7 @@ class Dexbot2ExecutionTests(unittest.TestCase):
         self.assertIsNone(feedback)
 
     def test_expiry_cannot_create_a_second_packet(self):
-        mpc = self.execution.begin('mpc', self.capture(1., .1), 1., 10.)
+        mpc = self.execution.begin('mpc', self.capture(1., .1).positions, 1., 10.)
         speeds = dict.fromkeys(self.execution.arm_names, .1)
         self.assertTrue(self.execution.submit_mpc(mpc, speeds, 1.01, 1.1, 1.02, 10.02))
         self.assertFalse(self.execution.submit_mpc(mpc, speeds, 1.03, 1.04, 1.05, 10.05))

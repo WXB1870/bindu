@@ -12,8 +12,8 @@ class SourceSession:
 class Dexbot2Execution:
     """Serial execution contract; publish only a new, live source update.
 
-    The ROS application performs device start/stop and calls begin() with the
-    post-handoff measurement. This layer never replays stored references.
+    The ROS application performs device start/stop and selects the
+    post-handoff positions from which command generation begins.
     """
 
     def __init__(self, profile, publish, *, publish_mobile=None):
@@ -27,10 +27,10 @@ class Dexbot2Execution:
         self.started_at = self.last_observed = 0.
         self.last_progress = 0.
 
-    def begin(self, mode, feedback, now, monotonic_now, *, joints=None):
+    def begin(self, mode, positions, now, monotonic_now, *, joints=None):
         if self.session is not None or mode not in ('teleop', 'mpc', 'base_retreat'):
             raise ValueError('DEXBOT2_BEGIN_STATE')
-        self.reference = {name: feedback.positions[name] for name in (self.arm_names if joints is None else joints)}
+        self.reference = {name: positions[name] for name in (self.arm_names if joints is None else joints)}
         self.started_at = self.last_observed = now
         self.last_progress = monotonic_now
         self.epoch += 1

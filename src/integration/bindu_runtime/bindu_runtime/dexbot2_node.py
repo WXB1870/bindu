@@ -94,10 +94,10 @@ class Dexbot2Node(Node):
             self.mpc = self._make_mpc(feedback)
         return self.mpc.ready()
 
-    def _begin_source(self, feedback, now, monotonic_now):
+    def _begin_source(self, positions, now, monotonic_now):
         mode = 'mpc' if self.requested == 'mpc_fixed' else self.requested
         joints = self.mpc.command_joints if mode == 'mpc' else self.execution.arm_names
-        self.execution.begin(mode, feedback, now, monotonic_now, joints=joints)
+        self.execution.begin(mode, positions, now, monotonic_now, joints=joints)
         if mode == 'teleop':
             self.teleop.reset()
         self.phase, self.reason = 'active', ''

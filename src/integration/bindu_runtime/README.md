@@ -492,7 +492,8 @@ CONDA_PREFIX=/home/mobilebot/miniconda3/envs/mujoco \
 遥操作沿用 Bindu `vr_input`，配置 `runtime_mode=real`、`side=both`。
 固定底盘 MPC 只需提供本机编译的 `ocs2_bridge` 可执行路径，可用 `right_wrist_displacement_m`
 指定基座系右腕位移，默认位移为零。配套任务使用右手末端 frame 和双臂各七轴。
-每次切入 MPC 时从当前实测腕位姿起步，并以实测身体关节构型建立该轮模型。
+每次切入 MPC 时从当前实测腕位姿起步，并以实测关节构型求解。速度转位置沿用刚确认的 RT 保持参考，
+使负载下参考与实测有偏差时也能连续接管。
 
 | Orin 私有服务 | 行为 |
 |---|---|
