@@ -354,10 +354,10 @@ class Dexbot2Mpc:
         reference = self.reference() if self.reference is not None else None
         if self.reference is not None and (reference is None or now >= reference.expires):
             raise ValueError('DEXBOT2_MPC_REFERENCE_EXPIRED')
-        load = self.compliance.measure(feedback, now) if self.compliance is not None else None
         base = self.tracer.latest(now) if self.tracer is not None else None
         if self.tracer is not None and base is None:
             raise ValueError('DEXBOT2_TRACER_FEEDBACK_LOST')
+        load = self.compliance.measure(feedback, now) if self.compliance is not None else None
         if self.pending is not None:
             reply = self._read()
             if reply is None:
@@ -400,10 +400,10 @@ class Dexbot2Mpc:
                 rows = reference.solver_rows(execution.started_at, anchor,
                                              base_yaw=base.pose[2] if base else None)
                 if self.compliance is not None:
-                    dx, dy, dz = self.compliance.offset(reference, feedback, load)
                     first = int(anchor is not None)
-                    rows = rows[:first] + tuple((t, x+dx, y+dy, z+dz, *quat)
-                                                 for t, x, y, z, *quat in rows[first:])
+                    offsets = self.compliance.offsets_at(reference, feedback, load, [row[1:4] for row in rows[first:]])
+                    rows = rows[:first] + tuple((t, x+dx, y+dy, z+dz, *target)
+                                               for (t, x, y, z, *target), (dx, dy, dz) in zip(rows[first:], offsets))
                 values.extend((len(rows), *(value for row in rows for value in row)))
                 deadline = min(deadline, reference.expires)
             line = (' '.join(map(str, values)) + '\n').encode()

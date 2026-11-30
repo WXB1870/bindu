@@ -58,10 +58,8 @@ class Dexbot2Real(Dexbot2Node):
             right_hand_release=hand_release)
         if (compliance_factory is not None or mobile) and not self.reference_topic:
             raise ValueError('DEXBOT2_REQUIRES_ONLINE_MPC_REFERENCE')
-        if mobile and compliance_factory is not None:
-            raise ValueError('DEXBOT2_COMPLIANCE_BUNDLE_REQUIRES_FIXED_BASE')
-        self.compliance = compliance_factory(self) if compliance_factory is not None else None
         self.base = tracer_factory(self) if mobile else None
+        self.compliance = compliance_factory(self) if compliance_factory is not None else None
         self.base_observation = None
         self.retreat = None
         self.retreat_clear = False
@@ -316,7 +314,7 @@ class Dexbot2Real(Dexbot2Node):
         if self.requested == 'teleop' or not self.reference_topic:
             return ready
         if (not ready or self.mpc_reference is None or now >= self.mpc_reference.expires or
-                (self.compliance is not None and not self.compliance.ready(feedback, now))):
+                (self.requested == 'mpc' and self.compliance is not None and not self.compliance.ready(feedback, now))):
             return False
         if mobile:
             if self.base.pub is None:
@@ -334,7 +332,8 @@ class Dexbot2Real(Dexbot2Node):
         tracer = self.base if base is not None else None
         return Dexbot2Mpc.from_measured(
             self.ocs2_bridge, self._task(self.requested), self.robot, feedback.positions, self.displacement,
-            reference=reference, compliance=self.compliance, tracer=tracer, base=base,
+            reference=reference, compliance=self.compliance if self.requested == 'mpc' else None,
+            tracer=tracer, base=base,
             waist=self.waist_enabled and tracer is not None, nominal_base=self.nominal_base and tracer is not None)
 
     def _end_retreat(self, outcome):

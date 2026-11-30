@@ -1,4 +1,5 @@
 """Tracer command ownership, measured odometry and independent CAN freshness."""
+from collections import deque
 from dataclasses import dataclass
 import math
 import socket
@@ -83,14 +84,16 @@ class Dexbot2Tracer:
         self.rest_limits = tuple(profile.feedback_tolerances[k]
                                  for k in ('base_linear_velocity', 'base_angular_velocity'))
         self.feedback = can_feedback_factory(parameter('tracer_can_interface', 'can0'))
-        self.pub = self.odom = None
+        self.pub = None
+        self.odometry = deque(maxlen=16)
+        self.motion = deque(maxlen=16)
         self.phase = 'idle'
         self.stop_at = self.stop_deadline = self.rest_at = 0.
         node.create_subscription(Odometry, self.odom_topic, self.observe, qos_profile_sensor_data)
 
     def observe(self, msg):
         stamp = seconds(msg.header.stamp)
-        if self.odom is not None and stamp <= self.odom.stamp:
+        if self.odometry and stamp <= self.odometry[-1].stamp:
             return
         pose, velocity = msg.pose.pose, msg.twist.twist
         q = pose.orientation
@@ -100,19 +103,31 @@ class Dexbot2Tracer:
         if ((msg.header.frame_id, msg.child_frame_id) != (self.odom_frame, self.base_frame) or
                 not all(map(math.isfinite, (*measured, *speed, q.x, q.y, q.z, q.w))) or
                 math.hypot(q.x, q.y, q.z, q.w) == 0.):
-            self.odom = None
+            self.odometry.clear()
             return
-        if self.odom is not None:
-            previous = self.odom.pose[2]
+        if self.odometry:
+            previous = self.odometry[-1].pose[2]
             measured = *measured[:2], previous + math.remainder(yaw - previous, 2*math.pi)
-        self.odom = TracerOdometry(stamp, measured, speed)
+        self.odometry.append(TracerOdometry(stamp, measured, speed))
 
     def latest(self, now):
         motion = self.feedback.latest()
+        if motion is not None and (not self.motion or motion[0] > self.motion[-1][0]):
+            self.motion.append(motion)
         now = max(now, self.node._now())
-        if (self.odom is not None and motion is not None and 0. <= now - self.odom.stamp <= self.timeout and
+        odom = self.odometry[-1] if self.odometry else None
+        if (odom is not None and motion is not None and 0. <= now - odom.stamp <= self.timeout and
                 0. <= now - motion[0] <= self.timeout):
-            return TracerOdometry(self.odom.stamp, self.odom.pose, motion[1], motion[0])
+            return TracerOdometry(odom.stamp, odom.pose, motion[1], motion[0])
+        return None
+
+    def motion_at(self, stamp):
+        odom = next((entry for entry in reversed(self.odometry) if 0. <= stamp-entry.stamp <= self.timeout), None)
+        motion = [(t, velocity) for t, velocity in self.motion if 0. <= stamp-t <= self.timeout]
+        if odom is not None and len(motion) >= 2:
+            (before, old_velocity), (current, velocity) = motion[-2:]
+            rates = tuple((new-old)/(current-before) for new, old in zip(velocity, old_velocity))
+            return TracerOdometry(odom.stamp, odom.pose, velocity, current), rates
         return None
 
     def still(self, sample):
