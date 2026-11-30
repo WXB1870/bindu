@@ -10,10 +10,11 @@ class Dexbot2RealSession:
     REST_NS = 200_000_000
     MAX_ARM_LEAD, MAX_BODY_DRIFT = map(math.radians, (3., 1.))
 
-    def __init__(self, profile, device, send, drop):
+    def __init__(self, profile, device, drive_gains, send, drop):
         self.profile, self.device, self.send, self.drop = profile, device, send, drop
         self.names = tuple(profile.groups['left_arm']) + tuple(profile.groups['right_arm'])
         self.tolerances = profile.feedback_tolerances
+        self.drive_gains = tuple(drive_gains)
         self.history = deque()
         self.phase, self.identity = 'idle', None
         self.requested_release = False
@@ -29,6 +30,8 @@ class Dexbot2RealSession:
         if (self.phase != 'idle' or sample is None or sample.positions is None or not sample.hand_pose or
                 sample.status.state != self.DISARMED or sample.status.write_enable):
             raise ValueError('DEXBOT2_PREPARE_REQUIRES_CLEAN_DISARMED_RT')
+        if sample.drive_csp_kp is None:
+            raise ValueError('DEXBOT2_RT_CSP_FEEDBACK_REQUIRED')
         self.identity, self.requested_release, self.last_target = sample.identity, False, None
         self._enter('waiting_local_arm', mono, timeout=60.)  # SDK local-arm wait.
 
@@ -98,7 +101,8 @@ class Dexbot2RealSession:
     def _check_csp(self, sample):
         status = sample.status
         if (status.state != self.ACTIVE or status.arm_mode != self.CSP or
-                sample.csp_mask != self.ALL_CSP or not status.write_enable):
+                sample.csp_mask != self.ALL_CSP or sample.drive_csp_kp != self.drive_gains or
+                not status.write_enable):
             raise ValueError('DEXBOT2_RT_CSP_LOST')
         if self.last_target and any(abs(t - sample.positions[n]) > self.MAX_ARM_LEAD
                                     for n, t in self.last_target.items()):
@@ -154,8 +158,13 @@ class Dexbot2RealSession:
             if status.state != self.ACTIVE:
                 raise ValueError('DEXBOT2_RT_CSP_ENABLE_LOST')
             if (status.arm_mode == self.CSP and sample.csp_mask == self.ALL_CSP and
-                    sample.acknowledges(self.mark) and self._rest(sample, self.hold)):
-                self.phase = 'holding'
+                    sample.drive_csp_kp and all(sample.drive_csp_kp) and sample.acknowledges(self.mark)):
+                if sample.drive_csp_kp != self.drive_gains:
+                    raise ValueError('DEXBOT2_RT_CSP_GAIN_MISMATCH')
+                if self._rest(sample, self.hold):
+                    self.phase = 'holding'
+            else:
+                self.history.clear()
             self._write(self.hold, self.CSP)
             return
 

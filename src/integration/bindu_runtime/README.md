@@ -432,7 +432,9 @@ Orin 的 `dexbot2_real` 直接向 `/robot/joint_position_command` 发布，S600 
 给 S600 的更新版关节桥设置 `arm_observation:=true`。
 该参数扩展 `/robot/shm_status`，沿用两机安装的 `RobotCommand` 消息和 S600 当前共享内存协议。
 用 `upstream_stamp_ns` 及同序号的 `upstream_sample`、`accepted` 对照上游命令。
-`rt_ns`、`q48` 和 `csp_reference` 分别记录同一个 RT 样本的时间、实测角和臂位置参考。
+`rt_ns`、`q48`、`csp_reference` 和 `drive_csp_kp` 来自同一个 RT 样本，分别记录时间、实测角、臂位置参考和
+放行位置输出的臂轴已读回的原始驱动 Kp。缺少 `drive_csp_kp` 时入口仍可读反馈，`prepare` 返回
+`DEXBOT2_RT_CSP_FEEDBACK_REQUIRED`。现场 RT 也会发布 `sim_restart=1` 表示支持主动释放。
 
 ```bash
 # 观察 RT 状态。默认 command_enabled=false。
@@ -456,24 +458,35 @@ colcon build --base-paths \
 source install/local_setup.bash
 ```
 
-S600 使用现场的 `ipc_protocol.hpp` 构建。控制工具源码本地快照与 `.118` 的躯干角度范围有差别，因此从
-控制工具仓库根目录只导出关节桥的改动：
+S600 需要同时重建关节桥和现场所选的 CSP RT 目标。回执用现有共享内存槽和保留能力字段，
+`RobotCommand` 与共享内存布局保持兼容。控制工具本地快照与 `.118` 的躯干角度范围有差别，
+需在现场源码上应用增量补丁，保留现场限位。在控制工具仓库根目录导出：
 
 ```bash
 s600_package='工控机_控制/src/ros2_shm_control'
-git diff --relative="$s600_package" efc5b20^ efc5b20 -- \
-  "$s600_package/ros2_shm_bridge.cpp" > /tmp/dexbot2-bridge.patch
+git diff --relative="$s600_package" efc5b20^ faaa424 -- \
+  "$s600_package/ros2_shm_bridge.cpp" "$s600_package/ipc_protocol.hpp" \
+  "$s600_package/robot_rt_shm.cpp" "$s600_package/rt_shm_adapter.inc" > /tmp/dexbot2-s600.patch
 ```
 
-将补丁放到 S600 后，在 `~/Documents/SOEM-demo` 应用。随后在其控制包目录运行现有 `build_ros.sh`。
-现场启动关节桥时为 `run_bridge.sh` 追加 `--ros-args -p arm_observation:=true`。
+在现场 `~/Documents/SOEM-demo` 检查上下文，确认能保留该机改动后应用。在控制包目录运行既有
+`build_ros.sh` 和 `build_rt.sh`。若沿用现场的 `--arm-csp-sliced-test`，还需构建该参数实际选中的目标：
 
 ```bash
-git -C "$HOME/Documents/SOEM-demo" apply --directory=src/ros2_shm_control /tmp/dexbot2-bridge.patch
+git -C "$HOME/Documents/SOEM-demo" apply --check --directory=src/ros2_shm_control /tmp/dexbot2-s600.patch
+git -C "$HOME/Documents/SOEM-demo" apply --directory=src/ros2_shm_control /tmp/dexbot2-s600.patch
+cd "$HOME/Documents/SOEM-demo/src/ros2_shm_control"
+bash build_ros.sh
+bash build_rt.sh
+CONDA_PREFIX=/home/mobilebot/miniconda3/envs/mujoco \
+  xmake build -P "$PWD" -F "$PWD/xmake.lua" robot_rt_shm_arm_csp_sliced_test
 ```
 
-允许命令的 Orin 启动配方须显式设置
-`command_enabled:=true` 和所选 RT 验证过的 14 路 `arm_kp_raw`。
+现场启动关节桥时为 `run_bridge.sh` 追加 `--ros-args -p arm_observation:=true`。
+现场操作者完成手部复位，保持 RT 在 Disarmed，待 Orin `prepare` 就绪后在 S600 本地接管。
+原配方的 `--auto-start` 同时触发复位和接管，绕过了这两个步骤的等待顺序。
+允许命令的 Orin 配方须显式设置 `command_enabled:=true` 和 14 路 `arm_kp_raw`。
+现场分片 CSP 的模式 2 固定使用 14 路原始 Kp 300。Orin 核对 RT 读回的值并在不一致时结束接管。
 遥操作沿用 Bindu `vr_input`，配置 `runtime_mode=real`、`side=both`。
 固定底盘 MPC 只需提供本机编译的 `ocs2_bridge` 可执行路径，可用 `right_wrist_displacement_m`
 指定基座系右腕位移，默认位移为零。配套任务使用右手末端 frame 和双臂各七轴。
@@ -481,7 +494,7 @@ git -C "$HOME/Documents/SOEM-demo" apply --directory=src/ros2_shm_control /tmp/d
 
 | Orin 私有服务 | 行为 |
 |---|---|
-| `prepare` | 检查 S600 处于干净的 Disarmed 状态后建立唯一发布端点，等待现场在 S600 本地接管。进入 Waiting 后才发送实测姿态的零力首帧，然后确认 14 臂轴进入 CSP 并观察到位置保持。 |
+| `prepare` | 检查 S600 处于干净的 Disarmed 状态后建立唯一发布端点，等待现场在 S600 本地接管。进入 Waiting 后才发送实测姿态的零力首帧，等待 14 臂轴的已验证 CSP 增益和位置输出回执，再观察位置保持。 |
 | `teleop` / `mpc` | 从已确认的保持开始。换源先结束旧会话，以 RT 当前臂参考建立保持，观察到新的停稳窗口后，从实测开启新源。 |
 | `cancel` | 结束控制源，保留有反馈的 CSP 保持。 |
 | `release` | 若正在控制，先保持并观察停稳。随后撤掉发布端点，等待 S600 的 Disarmed 回执。下一轮仍由现场接管。 |
@@ -496,10 +509,15 @@ git -C "$HOME/Documents/SOEM-demo" apply --directory=src/ros2_shm_control /tmp/d
 同机隔离的 Humble/Python 3.10 容器完成安装构建。通过 `ros2 run` 启动的只读实例与控制实例在不同
 ROS 命名空间中共存，控制实例完成接管、IK 遥控、取消保持和释放。该轮使用 x86_64 和无硬件 RT 夹具，
 记录见 `116:/tmp/dexbot2-orin-sim.MjSRAg/humble-install.7MKjEb/installed-graph.log`。
-用保存的 `.118` 协议头在上述容器中复现了单文件补丁、`build_ros.sh` 安装和 `run_bridge.sh` 启动。
+早期测试用保存的 `.118` 协议头在上述容器中复现了关节桥单文件补丁、`build_ros.sh` 安装和 `run_bridge.sh` 启动。
 RT 夹具将大腿角置为 −90°，完成接管、CSP 保持和释放，指令保持该角度。
 工具包自带测试有 13 项通过，GUI 项因容器缺 PyQt5 未能运行。
 安装后接管日志见 `116:/tmp/dexbot2-orin-sim.MjSRAg/deployment-bridge.3WvEkp/site-entry-graph.log`。
+回执修订后，116 Jazzy 用 600 ms 的增益读回延迟重测了零力接管、保持、遥操作和 MPC 互切、取消、释放、
+再次接管与断流。另用保存的现场协议头编译链接本地分片 CSP RT 源码，未启动该二进制。
+Humble/Python 3.10 用按修订协议编译安装的桥及更新的 Bindu 模块复验接管、保持和释放。
+证据位于 `116:/tmp/dexbot2-orin-sim.MjSRAg/csp-feedback.lJ5Bjn/` 的
+`real-protocol.XduYwb/graph.log`、`native-build.log` 和 `humble-site.1vKe80/site-entry-graph.log`。
 现场依次确认双方编译和时间窗、48 路反馈、本地接管后的保持、小幅遥控、几何闭环、互切和停止，
 再比较实机的 Orin 目标、RT 参考和实测，判断插值与跟随延迟。
 

@@ -31,7 +31,7 @@ class Dexbot2Real(Dexbot2Node):
             import pinocchio  # Load native dependencies before opening a command endpoint.
         self.observer = Dexbot2RtObserver(self.device)
         self.real_session = Dexbot2RealSession(
-            self.robot.profile, self.device, self._send, self._drop_publisher)
+            self.robot.profile, self.device, self.gains, self._send, self._drop_publisher)
         self.create_service(Trigger, '~/prepare', self._prepare)
         self.create_service(Trigger, '~/release', lambda request, reply: self._select('release', reply))
 

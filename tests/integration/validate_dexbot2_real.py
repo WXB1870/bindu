@@ -25,6 +25,7 @@ class Probe(Node):
         super().__init__('dexbot2_csp_graph_probe')
         self.state, self.packets, self.positions = {}, [], []
         self.mode_seen = []
+        self.first_csp = None
         self.feed = True
         self.engage = None
         self.seq = 0
@@ -33,10 +34,13 @@ class Probe(Node):
                                  QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(JointState, '/robot/joint_states',
                                  lambda msg: self.positions.append(list(msg.position)), qos_profile_sensor_data)
-        self.create_subscription(RobotCommand, self.topic,
-                                 lambda msg: self.packets.append((msg.arm_mode, list(msg.position))),
-                                 qos_profile_sensor_data)
+        self.create_subscription(RobotCommand, self.topic, self.on_command, qos_profile_sensor_data)
         self.create_timer(.02, self.emit)
+
+    def on_command(self, msg):
+        self.packets.append((msg.arm_mode, list(msg.position)))
+        if self.first_csp is None and msg.arm_mode == RobotCommand.DRIVE_CSP:
+            self.first_csp = time.monotonic()
 
     def on_state(self, msg):
         self.state = json.loads(msg.data)
@@ -89,9 +93,12 @@ class Probe(Node):
         self.until(lambda: len(self.positions) >= before_positions + 5, 2., 'feedback before arm')
         assert len(self.packets) == before, 'command was sent before local authorization'
         assert self.state.get('write_enable') == 0, 'previous publisher packet was re-enabled'
+        self.first_csp = None
         os.kill(fixture_pid, signal.SIGUSR1)
         self.until(lambda: self.at('holding') and self.state.get('reason') == 'RT_CSP_HOLD_OBSERVED',
                    5., 'CSP hold observed')
+        assert self.first_csp is not None and time.monotonic() - self.first_csp >= .55, (
+            'Orin entered holding before RT reported applied drive Kp', self.state)
         modes = [mode for mode, _ in self.packets[before:]]
         assert modes and modes[0] == RobotCommand.ZERO_FORCE and RobotCommand.DRIVE_CSP in modes, modes
 

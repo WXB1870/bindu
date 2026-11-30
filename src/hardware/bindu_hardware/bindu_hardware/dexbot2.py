@@ -80,6 +80,7 @@ class Dexbot2RtFeedback:
     identity: tuple
     upstream_stamp_ns: int
     csp_mask: int
+    drive_csp_kp: tuple[float, ...] | None
     status: Dexbot2Status
     hand_pose: bool
     measured: dict | None
@@ -108,7 +109,7 @@ class Dexbot2RtObserver:
     def observe(self, report, wall_ns, mono):
         self.device.gate.observe_status(report, mono)
         fields = self.device.gate.status
-        if fields.get('arm_observation') != '1' or fields.get('sim_restart') != '0':
+        if fields.get('arm_observation') != '1':
             self.sample = None
             return
         status = Dexbot2Status.parse(fields)
@@ -125,7 +126,7 @@ class Dexbot2RtObserver:
                 raise ValueError('DEXBOT2_RT_OBSERVATION_ORDER')
             if rt_ns == previous.rt_ns:
                 return
-        measured = positions = reference = None
+        measured = positions = reference = drive_csp_kp = None
         csp_mask = 0
         if self.device.gate.status_healthy and status.hand_reset:
             if not 0 <= rt_age_ns * 1e-9 + max(age, 0.) <= self.age_limit:
@@ -140,8 +141,12 @@ class Dexbot2RtObserver:
             if not all(math.isfinite(v) for v in reference.values()):
                 raise ValueError('DEXBOT2_RT_REFERENCE_INVALID')
             csp_mask = int(fields['arm_csp_mask'])
+            if 'drive_csp_kp' in fields:
+                drive_csp_kp = tuple(map(float, fields['drive_csp_kp'].split(',')))
+                if len(drive_csp_kp) != 14 or not all(0 <= kp <= 300 for kp in drive_csp_kp):
+                    raise ValueError('DEXBOT2_RT_CSP_GAIN_INVALID')
         self.sample = Dexbot2RtFeedback(bridge_ns * 1e-9, rt_ns, identity, upstream_stamp_ns,
-                                       csp_mask, status, fields['hand_pose'] == '1',
+                                       csp_mask, drive_csp_kp, status, fields['hand_pose'] == '1',
                                        measured, positions, reference)
         self.received_at = mono
 
