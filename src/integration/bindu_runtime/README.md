@@ -456,7 +456,22 @@ colcon build --base-paths \
 source install/local_setup.bash
 ```
 
-S600 用现有共享内存协议头增量构建 `ros2_shm_bridge`，由现场在启动关节桥时传入 `arm_observation:=true`。
+S600 使用现场的 `ipc_protocol.hpp` 构建。控制工具源码本地快照与 `.118` 的躯干角度范围有差别，因此从
+控制工具仓库根目录只导出关节桥的改动：
+
+```bash
+s600_package='工控机_控制/src/ros2_shm_control'
+git diff --relative="$s600_package" efc5b20^ efc5b20 -- \
+  "$s600_package/ros2_shm_bridge.cpp" > /tmp/dexbot2-bridge.patch
+```
+
+将补丁放到 S600 后，在 `~/Documents/SOEM-demo` 应用。随后在其控制包目录运行现有 `build_ros.sh`。
+现场启动关节桥时为 `run_bridge.sh` 追加 `--ros-args -p arm_observation:=true`。
+
+```bash
+git -C "$HOME/Documents/SOEM-demo" apply --directory=src/ros2_shm_control /tmp/dexbot2-bridge.patch
+```
+
 允许命令的 Orin 启动配方须显式设置
 `command_enabled:=true` 和所选 RT 验证过的 14 路 `arm_kp_raw`。
 遥操作沿用 Bindu `vr_input`，配置 `runtime_mode=real`、`side=both`。
@@ -481,6 +496,10 @@ S600 用现有共享内存协议头增量构建 `ros2_shm_bridge`，由现场在
 同机隔离的 Humble/Python 3.10 容器完成安装构建。通过 `ros2 run` 启动的只读实例与控制实例在不同
 ROS 命名空间中共存，控制实例完成接管、IK 遥控、取消保持和释放。该轮使用 x86_64 和无硬件 RT 夹具，
 记录见 `116:/tmp/dexbot2-orin-sim.MjSRAg/humble-install.7MKjEb/installed-graph.log`。
+用保存的 `.118` 协议头在上述容器中复现了单文件补丁、`build_ros.sh` 安装和 `run_bridge.sh` 启动。
+RT 夹具将大腿角置为 −90°，完成接管、CSP 保持和释放，指令保持该角度。
+工具包自带测试有 13 项通过，GUI 项因容器缺 PyQt5 未能运行。
+安装后接管日志见 `116:/tmp/dexbot2-orin-sim.MjSRAg/deployment-bridge.3WvEkp/site-entry-graph.log`。
 现场依次确认双方编译和时间窗、48 路反馈、本地接管后的保持、小幅遥控、几何闭环、互切和停止，
 再比较实机的 Orin 目标、RT 参考和实测，判断插值与跟随延迟。
 
