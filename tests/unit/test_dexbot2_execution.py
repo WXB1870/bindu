@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from bindu_hardware.dexbot2 import Dexbot2Device
+from bindu_hardware.dexbot2 import Dexbot2Device, Dexbot2RtObserver
 from bindu_runtime.dexbot2_execution import Dexbot2Execution
 from bindu_runtime.robot_setup import RobotSetup
 from tests.support.paths import ROOT
@@ -73,6 +73,35 @@ class Dexbot2ExecutionTests(unittest.TestCase):
         status, feedback = self.device.snapshot(1.02)
         self.assertEqual((status.state, status.error), (4, 2))
         self.assertIsNone(feedback)
+
+    def test_rt_acknowledges_previous_write_with_newer_sample_pending(self):
+        observer = Dexbot2RtObserver(self.device)
+        q = ','.join(['0'] * 48)
+        arm = ','.join(['0'] * 14)
+
+        def report(accepted, upstream, stamp, *, writer=1, enabled=1):
+            wall_ns = 1_000_000_000 + stamp
+            message = STATUS.replace('accepted=2 upstream_sample=2',
+                                     f'accepted={accepted} upstream_sample={upstream}')
+            message = message.replace('write_enable=1', f'write_enable={enabled}')
+            observer.observe(f'{message} arm_observation=1 rt_session=1 writer={writer} '
+                             f'rt_ns={stamp} bridge_ns={wall_ns} rt_age_ns=1000 '
+                             f'upstream_stamp_ns={stamp} arm_csp_mask=16383 hand_pose=1 '
+                             f'q48={q} csp_reference={arm}', wall_ns, wall_ns * 1e-9)
+            return observer.sample
+
+        self.assertFalse(report(4, 5, 500).acknowledges(500))
+        pending = report(5, 6, 600)
+        self.assertTrue(pending.acknowledges(500))
+        self.assertFalse(pending.acknowledges(600))
+        skipped = report(7, 8, 800)
+        self.assertTrue(skipped.acknowledges(600))
+        self.assertFalse(skipped.acknowledges(800))
+        caught_up = report(9, 9, 900)
+        self.assertTrue(caught_up.acknowledges(900))
+        self.assertFalse(report(9, 10, 1000, writer=2).acknowledges(900))
+        self.assertTrue(report(10, 11, 1100, writer=2).acknowledges(1000))
+        self.assertFalse(report(0, 11, 1200, writer=2, enabled=0).acknowledges(1000))
 
     def test_expiry_cannot_create_a_second_packet(self):
         mpc = self.execution.begin('mpc', self.capture(1., .1).positions, 1., 10.)

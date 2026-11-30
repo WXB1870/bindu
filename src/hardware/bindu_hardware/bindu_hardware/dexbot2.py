@@ -82,6 +82,7 @@ class Dexbot2RtFeedback:
     rt_ns: int
     identity: tuple
     upstream_stamp_ns: int
+    accepted_stamp_ns: int
     csp_mask: int
     drive_csp_kp: tuple[float, ...] | None
     status: Dexbot2Status
@@ -92,9 +93,7 @@ class Dexbot2RtFeedback:
     reference: dict | None
 
     def acknowledges(self, stamp_ns):
-        return (stamp_ns > 0 and self.upstream_stamp_ns >= stamp_ns and
-                self.status.write_enable == 1 and self.status.accepted > 0 and
-                self.status.accepted == self.status.upstream_sample)
+        return 0 < stamp_ns <= self.accepted_stamp_ns
 
 
 class Dexbot2RtObserver:
@@ -129,11 +128,23 @@ class Dexbot2RtObserver:
             raise ValueError('DEXBOT2_RT_OBSERVATION_CLOCK')
         identity = session, writer
         previous = self.sample
-        if previous is not None and previous.identity == identity:
+        if previous is not None and previous.identity != identity:
+            previous = None
+        if previous is not None:
             if rt_ns < previous.rt_ns:
                 raise ValueError('DEXBOT2_RT_OBSERVATION_ORDER')
             if rt_ns == previous.rt_ns:
                 return
+        accepted_stamp_ns = 0
+        if status.write_enable == 1 and status.accepted:
+            if status.accepted == status.upstream_sample:
+                accepted_stamp_ns = upstream_stamp_ns
+            elif previous is not None and status.accepted >= previous.status.accepted:
+                # The bridge can report a newer write alongside this RT cycle.
+                # A previously observed sequence supplies a lower bound on the applied stamp.
+                accepted_stamp_ns = previous.accepted_stamp_ns
+                if 0 < previous.status.upstream_sample <= status.accepted:
+                    accepted_stamp_ns = max(accepted_stamp_ns, previous.upstream_stamp_ns)
         measured = positions = reference = drive_csp_kp = None
         csp_mask = 0
         if self.device.gate.status_healthy and status.hand_reset:
@@ -161,7 +172,7 @@ class Dexbot2RtObserver:
         right_hand = (tuple(int(fields['hand_r_' + key]) for key in ('action', 'phase', 'result'))
                       if 'hand_r_action' in fields else None)
         self.sample = Dexbot2RtFeedback(bridge_ns * 1e-9, (bridge_ns - rt_age_ns) * 1e-9,
-                                       rt_ns, identity, upstream_stamp_ns,
+                                       rt_ns, identity, upstream_stamp_ns, accepted_stamp_ns,
                                        csp_mask, drive_csp_kp, status, fields['hand_pose'] == '1',
                                        right_hand, measured, positions, reference)
         self.received_at = mono
