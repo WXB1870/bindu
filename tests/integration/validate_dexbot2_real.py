@@ -21,11 +21,17 @@ from soem_shm_control.msg import RobotCommand
 class Probe(Node):
     topic = '/robot/joint_position_command'
 
-    def __init__(self):
+    def __init__(self, right_arm_pdo=False):
         super().__init__('dexbot2_csp_graph_probe')
         self.state, self.packets, self.positions = {}, [], []
         self.mode_seen = []
         self.first_csp = None
+        self.pdo = []
+        if right_arm_pdo:
+            from soem_shm_control.msg import RightArmPdo
+
+            self.create_subscription(RightArmPdo, '/robot/right_arm_pdo',
+                                     self.pdo.append, qos_profile_sensor_data)
         self.feed = True
         self.engage = None
         self.seq = 0
@@ -102,6 +108,21 @@ class Probe(Node):
         modes = [mode for mode, _ in self.packets[before:]]
         assert modes and modes[0] == RobotCommand.ZERO_FORCE and RobotCommand.DRIVE_CSP in modes, modes
 
+    def check_right_arm_pdo(self):
+        assert self.pdo, 'no right-arm samples at the Orin DDS subscriber'
+        assert any(msg.valid_mask == 0x7e for msg in self.pdo)
+        assert any(msg.valid_mask == 0x7f for msg in self.pdo)
+        assert len({msg.session for msg in self.pdo}) == 1 and self.pdo[0].session
+        for a, b in zip(self.pdo, self.pdo[1:]):
+            assert a.rt_timestamp_ns < b.rt_timestamp_ns and a.cycle < b.cycle
+        for msg in self.pdo:
+            assert msg.wkc == msg.expected_wkc == 60 and msg.rt_age_ns < 200_000_000
+            for i, (velocity, count) in enumerate(zip(msg.velocity_rad_s, msg.torque_raw)):
+                assert abs(velocity - .01 * (i + 1)) < 1e-12
+                assert count == -700 + 100 * i + msg.cycle % 20
+        assert any(max(map(abs, msg.position_rad)) > .0001 for msg in self.pdo)
+        print('PASS right-arm PDO', len(self.pdo), 'samples', flush=True)
+
     def run(self, fixture_pid):
         self.until(lambda: self.at('idle') and self.state.get('rt_state') == 1, 5., 'ready to prepare')
         self.request('teleop', success=False)
@@ -149,15 +170,18 @@ class Probe(Node):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fixture-pid', required=True, type=int)
+    parser.add_argument('--right-arm-pdo', action='store_true')
     args = parser.parse_args()
     name = Path(os.readlink(f'/proc/{args.fixture_pid}/exe')).name
     if (name != 'dexbot2_csp_fixture' or os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') != 'LOCALHOST' or
             os.environ.get('ROS_DOMAIN_ID', '0') == '0'):
         raise SystemExit('Only run this test with the no-hardware CSP fixture in an isolated ROS domain')
     rclpy.init()
-    probe = Probe()
+    probe = Probe(right_arm_pdo=args.right_arm_pdo)
     try:
         probe.run(args.fixture_pid)
+        if args.right_arm_pdo:
+            probe.check_right_arm_pdo()
     finally:
         probe.destroy_node()
         rclpy.shutdown()
