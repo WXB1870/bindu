@@ -64,6 +64,21 @@ class WholeBodySubmission(unittest.TestCase):
         self.e.tick(10.02)
         self.assertEqual(len(self.frames), 1)
 
+    def test_sampled_stream_pairs_only_first_joint_sample_with_base(self):
+        class Sampled(StreamingExecutor):
+            sampled_stream = True
+
+        self.io.write_joints = lambda q: self.frames.append((q, None))
+        e = Sampled(self.profile, self.io)
+        lease, epoch = e.acquire('owner', self.m.resource_groups, 2., 10.)
+        motion = replace(self.m, lease_id=lease, epoch=epoch)
+        e.submit(motion, 10.)
+        e.tick(10.02)
+        e.tick(10.04)
+        self.assertIs(e.stream_state.applied, motion)
+        self.assertEqual([velocity for _, velocity in self.frames], [motion.velocity, None])
+        self.assertGreater(self.frames[1][0]['l'], self.frames[0][0]['l'])
+
     def test_active_whole_body_payload_mismatch_revokes_without_waiting(self):
         receipt = self.e.submit(self.m, 10.)
         self.e.tick(10.01)

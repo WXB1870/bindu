@@ -38,6 +38,29 @@ class Interpolation(unittest.TestCase):
         self.assertLessEqual(abs(state.a[0]), self.p.acceleration('a')+1e-8)
         self.assertLessEqual(abs(state.j[0]), self.p.jerk('a')+1e-8)
 
+    def test_stream_and_tracking_bindings_preserve_the_retarget_state(self):
+        names = ('a',)
+        stream = PreparedSegment.stream_target(self.p, names, State.rest((0.,)), (.3,), 10.)
+        seed = stream.sample(10.04)
+        tracked = PreparedSegment.tracking_target(self.p, names, seed, (.35,), (.1,), 10.04)
+        for actual, expected in zip((tracked.sample(10.04).q, tracked.sample(10.04).v,
+                                     tracked.sample(10.04).a), (seed.q, seed.v, seed.a)):
+            self.assertAlmostEqual(actual[0], expected[0], places=11)
+        for i in range(21):
+            self.assert_bounded(tracked.sample(tracked.start + i * (tracked.end - tracked.start) / 20))
+        self.assertAlmostEqual(tracked.sample(tracked.end).q[0], .35)
+
+    def test_prepared_targets_keep_their_pieces_at_wall_clock_scale(self):
+        initial = State.rest((.2,))
+        start = 1_796_131_526.67
+        for fit, goal, hint in ((PreparedSegment.stream_target, (.4,), ()),
+                                (PreparedSegment.tracking_target, (.20006,), ((.01,),))):
+            local = fit(self.p, ('a',), initial, goal, *hint, 0.)
+            segment = fit(self.p, ('a',), initial, goal, *hint, start)
+            self.assertEqual(segment.pieces, local.pieces)
+            self.assertEqual(segment.sample(segment.end).q, goal)
+            self.assertEqual((segment.sample(segment.end).v, segment.sample(segment.end).a), ((0.,), (0.,)))
+
     def test_prepared_joint_retargets_share_the_planned_path_and_stop_reference(self):
         names=tuple('joint_'+str(i) for i in range(16))
         p=replace(self.p,groups={'arm':names},limits={n:[-1.,1.] for n in names},

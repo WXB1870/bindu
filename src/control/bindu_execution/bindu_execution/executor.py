@@ -22,6 +22,7 @@ class Rejected(ValueError):
 
 class Executor:
     direct_stream = False
+    sampled_stream = False
 
     def __init__(self, profile, robot_io: ExecutionIO, *, runtime_mode=None, steady=time.monotonic):
         self.profile, self.io = profile, robot_io
@@ -235,10 +236,14 @@ class Executor:
         self.reference_names = ()
         self.held_references.clear()
 
+    def initial_reference(self, names, switch):
+        if self.path and self.reference_names == names:
+            return self.path.sample(switch)
+        return State.rest(self.held_references.get(j, self.feedback.positions[j]) for j in names)
+
     def prepare_path(self, m, now):
         switch = max(now, m.stamp)
-        initial = (self.path.sample(switch) if self.path and self.reference_names == m.names
-                   else State.rest(self.held_references.get(j, self.feedback.positions[j]) for j in m.names))
+        initial = self.initial_reference(m.names, switch)
         if m.mode in ('joint_target', 'whole_body_target'):
             if (self.active and self.active.mode == m.mode and self.active.positions == m.positions
                     and self.reference_names == m.names):
@@ -365,8 +370,9 @@ class Executor:
                             (self.active.base_velocity is None) != (m.base_velocity is None)):
             raise Rejected('TRANSITION_REQUIRES_STOP')
         try:
-            candidate = None if m.mode == 'base_velocity' or self.direct_stream else self.prepare_path(m, now)
-            if self.direct_stream:
+            plan = not self.direct_stream or self.sampled_stream
+            candidate = self.prepare_path(m, now) if plan and m.mode != 'base_velocity' else None
+            if self.direct_stream and candidate is None:
                 self.io.check_target(dict(zip(m.names, m.positions)), m.base_velocity)
         except ValueError as exc:
             raise Rejected(str(exc)) from exc
@@ -428,6 +434,11 @@ class Executor:
             return
         m = self.active
         if not m:
+            if self.sampled_stream and self.lease_id and self.held_references:
+                try:
+                    self.io.write_joints(self.held_references)
+                except (RuntimeError, ValueError) as exc:
+                    self.halt(now, str(exc), revoke=True, emergency=True)
             return
         if now >= m.stamp+m.valid_for:
             self.halt(now, 'COMMAND_TIMEOUT', effective_at=m.stamp+m.valid_for)
@@ -438,7 +449,7 @@ class Executor:
             return
         elapsed = max(0., now-self.started)
         try:
-            if self.direct_stream:
+            if self.direct_stream and self.path is None:
                 if self.applied is not m:
                     if self.write_target(dict(zip(m.names, m.positions)), m.base_velocity) is not False:
                         self.applied = m
@@ -457,8 +468,16 @@ class Executor:
                             for axis, v in zip(('linear', 'angular'), self.feedback.base_velocity)))
             else:
                 self.path = trim_before(self.path, now)
-                self.reference = self.path.sample(now)
-                self.write_target(dict(zip(m.names, self.reference.q)), m.base_velocity)
+                reference = self.path.sample(now)
+                # Pair the first sample with this motion's base command. Further
+                # joint samples of the same motion leave that base command alone.
+                velocity = None if self.sampled_stream and self.applied is m else m.base_velocity
+                written = self.write_target(dict(zip(m.names, reference.q)), velocity)
+                if self.sampled_stream and written is False:
+                    return
+                self.reference = reference
+                if self.sampled_stream:
+                    self.applied = m
                 if m.mode == 'joint_reference_segment' and elapsed >= m.offsets[-1]:
                     self.stopping = (m, 'BUFFER_EXHAUSTED')
                     self.stop_deadline = now+self.profile.stop_timeout
@@ -576,7 +595,8 @@ class StreamingExecutor(Executor):
     def _submit(self, motion, now):
         if self.active is not None and now >= self.active.stamp + self.active.valid_for:
             self.halt(now, 'COMMAND_TIMEOUT')
-        if (motion.mode not in ('joint_target', 'whole_body_target') or motion.stamp > now or
+        timed = self.sampled_stream and motion.mode in ('finite_trajectory', 'joint_reference_segment')
+        if ((not timed and (motion.mode not in ('joint_target', 'whole_body_target') or motion.stamp > now)) or
                 (motion.base_velocity is None and 'base' in self.groups)):
             self.check_lease(motion.lease_id, motion.epoch, now)
             raise Rejected('STREAM_REQUIRES_CURRENT_TARGET')

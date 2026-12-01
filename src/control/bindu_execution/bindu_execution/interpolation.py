@@ -158,10 +158,17 @@ class PreparedSegment:
     end: float
     axes: int
     pieces: int
+    _origin: float | None = None
+    _local_end: float = 0.
 
     @classmethod
-    def _wrap(cls, handle):
-        return cls(handle, *_native.prepared_info(handle))
+    def _wrap(cls, handle, *, origin=None):
+        start, end, axes, pieces = _native.prepared_info(handle)
+        if origin is None:
+            return cls(handle, start, end, axes, pieces)
+        if not math.isfinite(origin + end) or origin + end <= origin + start:
+            raise ValueError('INVALID_PREPARED_TIME')
+        return cls(handle, origin + start, origin + end, axes, pieces, origin, end)
 
     @classmethod
     def target(cls, profile, names, state, target, start):
@@ -169,13 +176,31 @@ class PreparedSegment:
                          start, profile.max_transition_duration, profile.stop_timeout))
 
     @classmethod
+    def stream_target(cls, profile, names, state, target, start):
+        # Fit short pieces on a local clock so epoch-scale rounding cannot
+        # invalidate a seam or turn a certified rest endpoint into motion.
+        return cls._wrap(_native.prepared_stream_target(_limits(profile, names), _state(state), target,
+                         0., profile.max_transition_duration, profile.stop_timeout), origin=start)
+
+    @classmethod
+    def tracking_target(cls, profile, names, state, target, velocity_hint, start):
+        return cls._wrap(_native.prepared_tracking_target(_limits(profile, names), _state(state),
+                         target, velocity_hint, 0., profile.max_transition_duration, profile.stop_timeout),
+                         origin=start)
+
+    @classmethod
     def stop(cls, profile, names, state, start):
         return cls._wrap(_native.prepared_stop(_limits(profile, names), _state(state),
                                              start, profile.stop_timeout))
 
+    def _sample_time(self, now):
+        if self._origin is None or not math.isfinite(now):
+            return now
+        return self._local_end if now >= self.end else now - self._origin
+
     def sample(self, now):
         """Allocating convenience call for planning and tests."""
-        return State(*_native.prepared_sample(self._handle, now))
+        return State(*_native.prepared_sample(self._handle, self._sample_time(now)))
 
     def describe(self):
         """Non-RT wire export: tuples of start/duration/source time/controls.
@@ -183,7 +208,10 @@ class PreparedSegment:
         Axis position controls are Bernstein degree 3 or 5. The descriptor
         preserves every piece; caller carries names, source identity and TTL.
         """
-        return _native.prepared_describe(self._handle)
+        pieces = _native.prepared_describe(self._handle)
+        if self._origin is None:
+            return pieces
+        return tuple((start + self._origin, *piece) for start, *piece in pieces)
 
     @classmethod
     def from_description(cls, profile, names, description):
@@ -197,7 +225,7 @@ class PreparedSegment:
         still apply. Buffers must not overlap. Invalid buffers/time raise before
         writing any output. This call does not check or extend command TTL.
         """
-        _native.prepared_sample_into(self._handle, now, q, v, a, j)
+        _native.prepared_sample_into(self._handle, self._sample_time(now), q, v, a, j)
 
 
 def fit_stop(profile, names, state, start):
