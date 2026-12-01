@@ -29,6 +29,11 @@ class Motion:
     runtime_mode: str = ''  # Untagged legacy commands are accepted only in simulation.
     rigid_reference: bool = False  # Explicit 6D relative reference constraint; not force/grasp confirmation.
 
+    @property
+    def base_velocity(self):
+        """Body-frame velocity coupled to a whole_body_target on the joint source timeline."""
+        return self.velocity if self.mode == 'whole_body_target' else None
+
 
 @dataclass
 class Feedback:

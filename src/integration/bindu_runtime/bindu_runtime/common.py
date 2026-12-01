@@ -93,8 +93,8 @@ class RuntimeNode(Node):
         self.event_pub.publish(msg)
 
 
-def spin(factory, threaded=True):
-    rclpy.init()
+def spin(factory, threaded=True, *, signal_handler_options=None):
+    rclpy.init(signal_handler_options=signal_handler_options)
     node = factory()
     executor = MultiThreadedExecutor(num_threads=6) if threaded else SingleThreadedExecutor()
     executor.add_node(node)

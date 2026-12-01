@@ -20,6 +20,8 @@ class Rejected(ValueError):
 
 
 class Executor:
+    direct_stream = False
+
     def __init__(self, profile, robot_io: ExecutionIO, *, runtime_mode=None, steady=time.monotonic):
         self.profile, self.io = profile, robot_io
         self.runtime_mode = resolve_mode('' if runtime_mode is None else runtime_mode, default=(
@@ -116,6 +118,8 @@ class Executor:
                 self.fail_stop(now, 'STOP_FEEDBACK_TIMEOUT')
             return
         motion = self.active or (self.stopping[0] if self.stopping else None)
+        if motion is not None and motion.base_velocity is not None:
+            emergency = True  # Stop both ends in this cycle; do not run a joint-only braking path.
         if not self.stopping:
             self.stop_deadline = now+self.profile.stop_timeout
             self.stop_steady_deadline = self.steady()+self.profile.stop_timeout
@@ -208,7 +212,7 @@ class Executor:
         switch = max(now, m.stamp)
         initial = (self.path.sample(switch) if self.path and self.reference_names == m.names
                    else State.rest(self.held_references.get(j, self.feedback.positions[j]) for j in m.names))
-        if m.mode == 'joint_target':
+        if m.mode in ('joint_target', 'whole_body_target'):
             if (self.active and self.active.mode == m.mode and self.active.positions == m.positions
                     and self.reference_names == m.names):
                 return self.path
@@ -234,6 +238,16 @@ class Executor:
         return join(self.path, suffix, switch) if self.path and switch > now else suffix
 
     def submit(self, m, now):
+        try:
+            self._submit(m, now)
+        except Rejected as exc:
+            if (self.active and self.active.base_velocity is not None and m.lease_id == self.lease_id
+                    and m.epoch == self.epoch and str(exc) in ('JOINT_LIMIT', 'BASE_LIMIT',
+                                                              'STALE_OR_UNORDERED', 'ACTUATION_LIMIT')):
+                self.halt(now, str(exc), revoke=True, emergency=True)
+            raise
+
+    def _submit(self, m, now):
         try:
             command_mode(m.runtime_mode, self.runtime_mode)
         except ValueError as exc:
@@ -271,25 +285,31 @@ class Executor:
             raise Rejected('STALE_OR_UNORDERED')
         if now - self.feedback.stamp > .2:
             raise Rejected('FEEDBACK_STALE')
+        if m.base_velocity is not None:
+            if (m.schema_version != 2 or 'base' not in command_groups or
+                    'base_velocity' not in self.profile.capabilities or
+                    not callable(getattr(self.io, 'write_combined', None))):
+                raise Rejected('UNSUPPORTED_CAPABILITY')
+            command_groups = tuple(g for g in command_groups if g != 'base')
+            self.check_base_limit(m.base_velocity)
         if m.mode == 'base_velocity':
             if command_groups != ('base',) or 'base_velocity' not in self.profile.capabilities:
                 raise Rejected('UNSUPPORTED_CAPABILITY')
             if m.names or m.positions or m.points or m.offsets or m.velocities or m.accelerations or not 0 < m.duration < m.valid_for:
                 raise Rejected('INVALID_BASE_COMMAND')
-            if len(m.velocity) != 2 or not all(math.isfinite(x) and abs(x) <= self.profile.base_speed(axis)
-                    for axis, x in zip(("linear", "angular"), m.velocity)):
-                raise Rejected('BASE_LIMIT')
-        elif m.mode in ('joint_target', 'finite_trajectory', 'joint_reference_segment'):
+            self.check_base_limit(m.velocity)
+        elif m.mode in ('joint_target', 'whole_body_target', 'finite_trajectory', 'joint_reference_segment'):
             if (any(g not in self.profile.groups for g in command_groups) or
                     'joint_position' not in self.profile.capabilities):
                 raise Rejected('UNSUPPORTED_CAPABILITY')
-            if (m.velocity != (0., 0.) or m.duration or
-                    (m.mode == 'joint_target' and (m.points or m.offsets or m.velocities or m.accelerations)) or
-                    (m.mode != 'joint_target' and m.positions)):
+            untimed = m.mode in ('joint_target', 'whole_body_target')
+            if ((m.base_velocity is None and m.velocity != (0., 0.)) or m.duration or
+                    (untimed and (m.points or m.offsets or m.velocities or m.accelerations)) or
+                    (not untimed and m.positions)):
                 raise Rejected('MIXED_COMMAND_PAYLOAD')
             if tuple(j for g in command_groups for j in self.profile.groups[g]) != m.names:
                 raise Rejected('JOINT_LAYOUT_MISMATCH')
-            values = (m.positions,) if m.mode == 'joint_target' else m.points
+            values = (m.positions,) if untimed else m.points
             if not values:
                 raise Rejected('EMPTY_TRAJECTORY')
             if len(values) > 1024:
@@ -301,19 +321,22 @@ class Executor:
                     lo, hi = self.profile.limits[joint]
                     if not math.isfinite(value) or not lo <= value <= hi:
                         raise Rejected('JOINT_LIMIT')
-            if m.mode != 'joint_target':
+            if not untimed:
                 if (len(m.offsets) != len(m.points) or not all(math.isfinite(t) for t in m.offsets) or
                         not 0 <= m.offsets[0] or not all(a < b for a, b in zip(m.offsets, m.offsets[1:])) or
                         m.offsets[-1] >= m.valid_for or (m.mode == 'finite_trajectory' and m.stamp < now - .1)):
                     raise Rejected('INVALID_TRAJECTORY_TIME')
         else:
             raise Rejected('UNSUPPORTED_MODE')
-        if self.path and m.names != self.reference_names:
+        if (self.path or self.direct_stream and self.active) and m.names != self.reference_names:
             raise Rejected('TRANSITION_REQUIRES_STOP')
-        if self.active and (self.active.mode == 'base_velocity') != (m.mode == 'base_velocity'):
+        if self.active and ((self.active.mode == 'base_velocity') != (m.mode == 'base_velocity') or
+                            (self.active.base_velocity is None) != (m.base_velocity is None)):
             raise Rejected('TRANSITION_REQUIRES_STOP')
         try:
-            candidate = None if m.mode == 'base_velocity' else self.prepare_path(m, now)
+            candidate = None if m.mode == 'base_velocity' or self.direct_stream else self.prepare_path(m, now)
+            if self.direct_stream:
+                self.io.check_target(dict(zip(m.names, m.positions)), m.base_velocity)
         except ValueError as exc:
             raise Rejected(str(exc)) from exc
         # All checks and preparation precede this serialized commit. Rejected
@@ -329,8 +352,15 @@ class Executor:
             self.held_references.pop(name, None)
         if candidate:
             self.reference = candidate.sample(now)
+        elif self.direct_stream:
+            self.reference = State.rest(m.positions)
         self.revision += 1
         self.emit(now, m, 'ACCEPTED', 'OK')
+
+    def check_base_limit(self, velocity):
+        if len(velocity) != 2 or not all(math.isfinite(x) and abs(x) <= self.profile.base_speed(axis)
+                for axis, x in zip(('linear', 'angular'), velocity)):
+            raise Rejected('BASE_LIMIT')
 
     def tick(self, now):
         if not math.isfinite(now) or (self.last_tick is not None and now < self.last_tick):
@@ -377,6 +407,11 @@ class Executor:
             return
         elapsed = max(0., now-self.started)
         try:
+            if self.direct_stream:
+                if self.applied is not m:
+                    self.write_target(dict(zip(m.names, m.positions)), m.base_velocity)
+                    self.applied = m
+                return
             if m.mode == 'base_velocity':
                 target = m.velocity if elapsed < m.duration else (0., 0.)
                 self.base_reference = tuple(v + max(-self.profile.base_acceleration(axis)*dt,
@@ -392,7 +427,7 @@ class Executor:
             else:
                 self.path = trim_before(self.path, now)
                 self.reference = self.path.sample(now)
-                self.io.write_joints(dict(zip(m.names, self.reference.q)))
+                self.write_target(dict(zip(m.names, self.reference.q)), m.base_velocity)
                 if m.mode == 'joint_reference_segment' and elapsed >= m.offsets[-1]:
                     self.stopping = (m, 'BUFFER_EXHAUSTED')
                     self.stop_deadline = now+self.profile.stop_timeout
@@ -422,6 +457,12 @@ class Executor:
                       (':'+str(exc) if str(exc).startswith('PARTIAL_WRITE:') else ''),
                       revoke=True, emergency=True)
 
+    def write_target(self, joints, velocity):
+        if velocity is None:
+            self.io.write_joints(joints)
+        else:
+            self.io.write_combined(joints, velocity)
+
     def tick_stop(self, now):
         motion, code = self.stopping
         if self.stop_expired(now):
@@ -431,10 +472,19 @@ class Executor:
                 self.finish_stop(now, motion, 'STOP_FEEDBACK_TIMEOUT')
             return
         if self.device_stop_pending:
-            if (self.feedback.stamp > self.stop_after_stamp and 0 <= now-self.feedback.stamp <= .2
-                    and all(self.joint_at_rest(j) for j in self.profile.limits)
-                    and all(abs(v) <= self.profile.feedback_tolerances.get('base_'+axis+'_velocity', 0.)
-                            for axis, v in zip(('linear','angular'), self.feedback.base_velocity))):
+            stop_status = getattr(self.io, 'stop_status', None)
+            if stop_status is not None:
+                states = stop_status()
+                if 'unconfirmed' in states.values():
+                    self.fail_stop(now, 'STOP_UNCONFIRMED')
+                    return
+                confirmed = all(state == 'confirmed' for state in states.values())
+            else:
+                confirmed = (self.feedback.stamp > self.stop_after_stamp and 0 <= now-self.feedback.stamp <= .2
+                             and all(self.joint_at_rest(j) for j in self.profile.limits)
+                             and all(abs(v) <= self.profile.feedback_tolerances.get('base_'+axis+'_velocity', 0.)
+                                     for axis, v in zip(('linear','angular'), self.feedback.base_velocity)))
+            if confirmed:
                 self.emit(now, motion, 'CANCELED' if code == 'CANCELED' else 'FAILED', code)
                 self.stopping = None
                 self.device_stop_pending = False
@@ -473,3 +523,24 @@ class Executor:
             tolerance = self.profile.feedback_tolerances.get('joint_velocity', .01)
         return (velocity is not None and math.isfinite(velocity) and
                 abs(velocity) <= tolerance)
+
+
+class StreamingExecutor(Executor):
+    """Send each accepted online reference once to a device that owns its tracking loop."""
+    direct_stream = True
+    applied = None
+
+    def _submit(self, motion, now):
+        if (motion.mode not in ('joint_target', 'whole_body_target') or motion.stamp > now or
+                (motion.base_velocity is None and 'base' in self.groups)):
+            self.check_lease(motion.lease_id, motion.epoch, now)
+            raise Rejected('STREAM_REQUIRES_CURRENT_TARGET')
+        super()._submit(motion, now)
+
+    def halt(self, now, code='CANCELED', revoke=False, emergency=False, effective_at=None):
+        super().halt(now, code, revoke=True, emergency=True, effective_at=effective_at)
+
+    def reset_device(self):
+        """Called after the adapter proves a new, independently accepted device hold."""
+        self.stop_fault = ''
+        self.applied = None

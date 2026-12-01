@@ -23,6 +23,10 @@ class RobotIO:
     def write_base(self, velocity):
         self.commands.write_base(velocity)
 
+    def write_combined(self, target, velocity):
+        self.commands.write_joints(target)
+        self.commands.write_base(velocity)
+
     def stop(self):
         self.stop_failures = tuple(sorted(set(self.stop_failures) | set(self.commands.request_stop())))
         # Stop is a separate operation; no position reference remains active.

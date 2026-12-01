@@ -19,6 +19,23 @@ from bindu_interfaces.srv import Lease, SubmitMotion, ControlExecution, InjectFa
 from .common import RuntimeNode, seconds, stamp, EVENT_QOS
 
 
+def decode_motion(msg):
+    if any(v != 0. for v in (msg.velocity.linear.y, msg.velocity.linear.z,
+                            msg.velocity.angular.x, msg.velocity.angular.y)):
+        raise Rejected('UNSUPPORTED_VELOCITY_AXIS')
+    if any(p.effort for p in msg.points):
+        raise Rejected('UNSUPPORTED_TRAJECTORY_EFFORT')
+    return Motion(msg.command_id, msg.lease_id, msg.epoch, msg.profile_hash,
+               msg.task_id, msg.observation_id, msg.mode, msg.resource_group,
+               seconds(msg.stamp), msg.valid_for, tuple(msg.joint_names),
+               tuple(msg.positions), tuple(seconds(p.time_from_start) for p in msg.points),
+               tuple(tuple(p.positions) for p in msg.points),
+               (msg.velocity.linear.x, msg.velocity.angular.z), msg.duration, msg.schema_version,
+               tuple(tuple(p.velocities) for p in msg.points) if any(p.velocities for p in msg.points) else (),
+               tuple(tuple(p.accelerations) for p in msg.points) if any(p.accelerations for p in msg.points) else (),
+               msg.expected_revision, tuple(msg.resource_groups), msg.runtime_mode, msg.rigid_reference)
+
+
 class ExecutionNode(RuntimeNode):
     trace_timing = False
     pending_submit_timing = None
@@ -87,20 +104,7 @@ class ExecutionNode(RuntimeNode):
     def decode_motion(self, msg):
         if self.closing:
             raise Rejected('SHUTDOWN')
-        if any(v != 0. for v in (msg.velocity.linear.y, msg.velocity.linear.z,
-                                msg.velocity.angular.x, msg.velocity.angular.y)):
-            raise Rejected('UNSUPPORTED_VELOCITY_AXIS')
-        if any(p.effort for p in msg.points):
-            raise Rejected('UNSUPPORTED_TRAJECTORY_EFFORT')
-        return Motion(msg.command_id, msg.lease_id, msg.epoch, msg.profile_hash,
-                   msg.task_id, msg.observation_id, msg.mode, msg.resource_group,
-                   seconds(msg.stamp), msg.valid_for, tuple(msg.joint_names),
-                   tuple(msg.positions), tuple(seconds(p.time_from_start) for p in msg.points),
-                   tuple(tuple(p.positions) for p in msg.points),
-                   (msg.velocity.linear.x, msg.velocity.angular.z), msg.duration, msg.schema_version,
-                   tuple(tuple(p.velocities) for p in msg.points) if any(p.velocities for p in msg.points) else (),
-                   tuple(tuple(p.accelerations) for p in msg.points) if any(p.accelerations for p in msg.points) else (),
-                   msg.expected_revision, tuple(msg.resource_groups), msg.runtime_mode, msg.rigid_reference)
+        return decode_motion(msg)
 
     def accept(self, msg, *, prepared=None):
         m = self.decode_motion(msg)
@@ -190,7 +194,7 @@ class ExecutionNode(RuntimeNode):
 
     def stream(self, msg):
         try:
-            if msg.mode != 'joint_target':
+            if msg.mode not in ('joint_target', 'whole_body_target'):
                 raise Rejected('STREAM_REQUIRES_JOINT_TARGET')
             self.accept(msg)
         except (Rejected, ValueError) as exc:
