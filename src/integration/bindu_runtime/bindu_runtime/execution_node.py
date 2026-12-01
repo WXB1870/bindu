@@ -98,7 +98,10 @@ class ExecutionNode(RuntimeNode):
                 reply.ok, reply.code = False, 'STOP_REQUEST_FAILED'
         except (Rejected, RuntimeError) as exc:
             reply.ok, reply.code = False, str(exc)
-        reply.lease_id, reply.epoch = self.engine.lease_id, self.engine.epoch
+        if not reply.ok and (reply.code == 'BUSY' or self.engine.lease_id):
+            reply.lease_id, reply.epoch = '', 0
+        else:
+            reply.lease_id, reply.epoch = self.engine.lease_id, self.engine.epoch
         reply.profile_hash = self.profile.digest
         return reply
 
@@ -109,11 +112,12 @@ class ExecutionNode(RuntimeNode):
 
     def accept(self, msg, *, prepared=None):
         motion = self.decode_motion(msg)
-        receipt = self.engine.submission(motion)
+        now = self.now()
+        receipt = self.engine.submission(motion, now)
         if receipt is not None:
             return receipt
         if prepared is None:
-            receipt = self.engine.submit(motion, self.now())
+            receipt = self.engine.submit(motion, now)
         else:
             receipt = self.engine.prepare_replay(motion, self.now(), prepared=prepared)
         if msg.runtime_mode != self.runtime_mode:

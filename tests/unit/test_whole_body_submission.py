@@ -56,6 +56,25 @@ class WholeBodySubmission(unittest.TestCase):
                 self.assertEqual(self.stop_requests, [True])
                 self.assertFalse(self.e.lease_id)
 
+    def test_stream_submission_leaves_feedback_and_write_to_tick(self):
+        last_tick = self.e.last_tick
+        self.e.submit(self.m, 10.01)
+        self.assertEqual(self.e.last_tick, last_tick)
+        self.assertFalse(self.frames)
+        self.e.tick(10.02)
+        self.assertEqual(len(self.frames), 1)
+
+    def test_active_whole_body_payload_mismatch_revokes_without_waiting(self):
+        receipt = self.e.submit(self.m, 10.)
+        self.e.tick(10.01)
+        self.assertEqual(self.e.submit(replace(self.m), 10.02), receipt)
+        self.assertFalse(self.stop_requests)
+        with self.assertRaisesRegex(Rejected, 'COMMAND_ID_PAYLOAD_MISMATCH'):
+            self.e.submit(replace(self.m, velocity=(.2, .2)), 10.02)
+        self.assertEqual(len(self.frames), 1)
+        self.assertEqual(self.stop_requests, [True])
+        self.assertFalse(self.e.lease_id)
+
     def test_timeout_waits_for_both_ends_and_keeps_unconfirmed(self):
         self.e.submit(self.m, 10.)
         self.e.tick(10.01)

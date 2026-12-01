@@ -93,12 +93,14 @@ class RuntimeNode(Node):
         self.event_pub.publish(msg)
 
 
-def spin(factory, threaded=True, *, signal_handler_options=None):
+def spin(factory, threaded=True, *, signal_handler_options=None, graceful_signals=False):
     rclpy.init(signal_handler_options=signal_handler_options)
-    node = factory()
-    executor = MultiThreadedExecutor(num_threads=6) if threaded else SingleThreadedExecutor()
-    executor.add_node(node)
+    previous = signal.signal(signal.SIGTERM, signal.default_int_handler) if graceful_signals else None
+    node = executor = None
     try:
+        node = factory()
+        executor = MultiThreadedExecutor(num_threads=6) if threaded else SingleThreadedExecutor()
+        executor.add_node(node)
         executor.spin()
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
@@ -110,7 +112,19 @@ def spin(factory, threaded=True, *, signal_handler_options=None):
         # Terminal SIGINT and launch's forwarded SIGINT may arrive together.
         # Once teardown starts, let the bounded writer flush finish once.
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-        executor.shutdown(timeout_sec=3)
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        if graceful_signals:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            try:
+                if executor is not None:
+                    executor.shutdown(timeout_sec=3)
+            finally:
+                if node is not None:
+                    node.destroy_node()
+        finally:
+            try:
+                if rclpy.ok():
+                    rclpy.shutdown()
+            finally:
+                if graceful_signals:
+                    signal.signal(signal.SIGTERM, previous)

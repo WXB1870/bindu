@@ -63,12 +63,16 @@ class Executor:
     def command_key(motion):
         return motion.lease_id, motion.epoch, motion.command_id
 
-    def submission(self, motion):
+    def submission(self, motion, now=None):
         entry = self._commands.get(self.command_key(motion))
         if entry is None:
             return None
         original, receipt, _ = entry
         if original != motion:
+            if (now is not None and self.lease_id and motion.lease_id == self.lease_id
+                    and motion.epoch == self.epoch and self.active is not None
+                    and self.active.base_velocity is not None):
+                self.halt(now, 'COMMAND_ID_PAYLOAD_MISMATCH', revoke=True, emergency=True)
             raise Rejected('COMMAND_ID_PAYLOAD_MISMATCH')
         if isinstance(receipt, str):
             raise Rejected(receipt)
@@ -267,7 +271,7 @@ class Executor:
         return join(self.path, suffix, switch) if self.path and switch > now else suffix
 
     def submit(self, m, now):
-        receipt = self.submission(m)
+        receipt = self.submission(m, now)
         if receipt is not None:
             return receipt
         try:
@@ -284,7 +288,8 @@ class Executor:
             command_mode(m.runtime_mode, self.runtime_mode)
         except ValueError as exc:
             raise Rejected(str(exc)) from exc
-        self.tick(now)
+        if not self.direct_stream:
+            self.tick(now)
         self.check_lease(m.lease_id, m.epoch, now)
         if self.stopping:
             raise Rejected('STOPPING')
@@ -441,8 +446,8 @@ class Executor:
         try:
             if self.direct_stream:
                 if self.applied is not m:
-                    self.write_target(dict(zip(m.names, m.positions)), m.base_velocity)
-                    self.applied = m
+                    if self.write_target(dict(zip(m.names, m.positions)), m.base_velocity) is not False:
+                        self.applied = m
                 return
             if m.mode == 'base_velocity':
                 target = m.velocity if elapsed < m.duration else (0., 0.)
@@ -491,9 +496,8 @@ class Executor:
 
     def write_target(self, joints, velocity):
         if velocity is None:
-            self.io.write_joints(joints)
-        else:
-            self.io.write_combined(joints, velocity)
+            return self.io.write_joints(joints)
+        return self.io.write_combined(joints, velocity)
 
     def tick_stop(self, now):
         motion, code = self.stopping
@@ -563,6 +567,8 @@ class StreamingExecutor(Executor):
     applied = None
 
     def _submit(self, motion, now):
+        if self.active is not None and now >= self.active.stamp + self.active.valid_for:
+            self.halt(now, 'COMMAND_TIMEOUT')
         if (motion.mode not in ('joint_target', 'whole_body_target') or motion.stamp > now or
                 (motion.base_velocity is None and 'base' in self.groups)):
             self.check_lease(motion.lease_id, motion.epoch, now)
