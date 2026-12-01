@@ -105,10 +105,32 @@ class Dexbot2ExecutionTests(unittest.TestCase):
         self.assertTrue(self.execution.submit_mpc(mpc, speeds, 1.52, 1.62, 1.52, 10.52))
         self.assertAlmostEqual(self.sent[-1][0], held - .004)
 
+    def test_mpc_target_respects_both_rt_and_measured_position_bounds(self):
+        feedback = self.capture(1., .1)
+        sent = []
+        device = Dexbot2RealSession(self.robot.profile, self.device, [300.] * 14,
+                                    lambda positions, *_: sent.append(positions), None)
+        rt = SimpleNamespace(reference=dict(feedback.positions), positions=dict(feedback.positions))
+        joint = 'right_joint2'
+        current = rt.reference[joint]
+        arm = {name: rt.reference[name] for name in device.names}
+        for direction in (-1., 1.):
+            with self.subTest(direction=direction):
+                rt.positions[joint] = current - direction * math.radians(1.004)
+                target = device.limit_mpc_position(joint, current + direction * math.radians(2.), rt)
+                self.assertAlmostEqual(math.degrees(target - current), direction * 1.996)
+                device.publish_target({**arm, joint: target}, rt)
+
+        rt.positions[joint] = current - math.radians(6.)
+        target = device.limit_mpc_position(joint, current, rt)
+        with self.assertRaisesRegex(ValueError, 'DEXBOT2_RT_TARGET_LEAD'):
+            device.publish_target({**arm, joint: target}, rt)
+        self.assertEqual(len(sent), 2)
+
     def test_mpc_uses_the_terminal_lead_of_the_reference_it_solved(self):
         feedback = self.capture(1., .1)
         device = Dexbot2RealSession(self.robot.profile, self.device, [300.] * 14, None, None)
-        rt = SimpleNamespace(reference=feedback.positions)
+        rt = SimpleNamespace(reference=feedback.positions, positions=feedback.positions)
         self.execution.limit_mpc_position = lambda name, position, lead: device.limit_mpc_position(
             name, position, rt, lead)
         self.execution.publish_mobile = lambda target, _: self.sent.append(self.device.encode(target))

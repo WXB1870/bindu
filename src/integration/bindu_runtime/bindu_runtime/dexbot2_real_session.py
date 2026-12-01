@@ -165,10 +165,14 @@ class Dexbot2RealSession:
 
     def limit_mpc_position(self, name, position, sample, arm_lead=None):
         if name in self.device.arm_names:
-            # Leave 1° of the tracking budget for drive lag. The tracking
-            # guard still compares the sent target against the measured arm.
             lead = self.MPC_ARM_LEAD if arm_lead is None else min(arm_lead, self.MPC_ARM_LEAD)
             current = sample.reference[name]
+            measured = sample.positions[name]
+            low = max(current - lead, math.nextafter(measured - self.MAX_ARM_LEAD, measured))
+            high = min(current + lead, math.nextafter(measured + self.MAX_ARM_LEAD, measured))
+            if low <= high:
+                return min(high, max(low, position))
+            # Preserve the RT bound so the send guard rejects a disjoint range.
             return min(current + lead, max(current - lead, position))
         return position
 
