@@ -14,8 +14,8 @@ from bindu_navigation.airy_scan import AiryScanConfig, cloud_stamp, project_clou
 
 
 def load_config(**overrides):
-    data = dict(source_domain=42, control_domain=0, source_topic='/rslidar_points',
-                scan_topic='/scan', source_frame='rslidar', base_frame=None, scan_frame='test_scan',
+    data = dict(source_domain=42, control_domain=0, source_topic='/test/points',
+                scan_topic='/test/navigation/scan', source_frame='lidar', base_frame=None, scan_frame='test_scan',
                 base_from_lidar=None, min_height=None, max_height=None, min_range=.3, max_range=10.,
                 bins=720, min_bins=1, max_points=200000, max_input_age=.3)
     data.update(overrides)
@@ -32,7 +32,7 @@ def calibrated():
 
 def cloud(points, stamp=100.):
     header = Header()
-    header.frame_id = 'rslidar'
+    header.frame_id = 'lidar'
     header.stamp.sec = int(stamp)
     header.stamp.nanosec = round((stamp-int(stamp))*1e9)
     return create_cloud_xyz32(header, points)
@@ -44,7 +44,7 @@ class AiryScanTests(unittest.TestCase):
             load_config()
         config = calibrated()
         self.assertEqual((config.source_domain, config.control_domain), (42, 0))
-        self.assertEqual(config.source_topic, '/rslidar_points')
+        self.assertEqual(config.source_topic, '/test/points')
 
     def test_projection_keeps_source_stamp_and_unknown_sectors(self):
         message = cloud([[2., 0., 0.], [3., 0., 0.], [1., 0., 1.], [0., 2., 0.]])
