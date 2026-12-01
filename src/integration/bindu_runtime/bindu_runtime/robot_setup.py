@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 
 from bindu_contracts.profile import Profile
 from bindu_contracts.resources import resource_file
+from bindu_hardware.position_mapping import PositionMapping
 from bindu_teleoperation.config import load_config
 
 
@@ -118,7 +119,8 @@ class RobotSetup:
     base_frame: str
     single_arm: dict
     tool_config: Path | None
-    position_mapping: Path | None
+    position_mapping: PositionMapping | None
+    single_arm_configs: dict
     profile: Profile
     active_joints: tuple
     context_joints: tuple
@@ -161,29 +163,30 @@ class RobotSetup:
             low, high = profile.limits[name]
             if low < lo-1e-6 or high > hi+1e-6 or profile.speed(name) > speed+1e-6:
                 raise ValueError('ROBOT_LIMIT_EXCEEDS_MODEL:' + name)
-        _, display_bounds, display_base, display_kinematics = model_layout(display)
-        if base != display_base or names != set(display_bounds):
-            raise ValueError('ROBOT_DISPLAY_LAYOUT')
-        # Visual/collision meshes may differ; the joint tree and transforms must
-        # describe the same motion, including fixed flange/tool frame offsets.
-        for name, expected in kinematics.items():
-            actual = display_kinematics.get(name)
-            if not matching_kinematics(expected, actual):
-                raise ValueError('ROBOT_DISPLAY_KINEMATICS:' + name)
+        if display != urdf:
+            _, display_bounds, display_base, display_kinematics = model_layout(display)
+            if base != display_base or names != set(display_bounds):
+                raise ValueError('ROBOT_DISPLAY_LAYOUT')
+            # Visual/collision meshes may differ; the joint tree and transforms must
+            # describe the same motion, including fixed flange/tool frame offsets.
+            for name, expected in kinematics.items():
+                actual = display_kinematics.get(name)
+                if not matching_kinematics(expected, actual):
+                    raise ValueError('ROBOT_DISPLAY_KINEMATICS:' + name)
         single = {side: resolve_file(value, path, packages)
                   for side, value in teleop['single_arm'].items()}
-        single_groups = {}
+        single_configs = {}
         for side, config_path in single.items():
             config = load_config(config_path, profile, urdf.parent)
             kin = config['kinematics']
-            single_groups[side] = config['resource_group']
+            single_configs[side] = config
             if (config['side'] != side or Path(kin['urdf']).resolve() != urdf or
                     kin['ee_link'] not in links or kin.get('measured_context') is not True or
                     set(kin['locked_joints']) != names-set(kin['joint_names'])):
                 raise ValueError('ROBOT_SINGLE_ARM_MODEL:' + side)
         tool_path = None
         if teleop['tool'] is None:
-            groups = list(single_groups.values())
+            groups = [cfg['resource_group'] for cfg in single_configs.values()]
             if not groups or len(set(groups)) != len(groups):
                 raise ValueError('ROBOT_SINGLE_ARM_GROUPS')
         else:
@@ -203,7 +206,7 @@ class RobotSetup:
                     tool['left_frame'] not in links or tool['right_frame'] not in links):
                 raise ValueError('ROBOT_TOOL_MODEL')
             for side, group in zip(('left', 'right'), groups[-2:]):
-                if side in single_groups and single_groups[side] != group:
+                if side in single_configs and single_configs[side]['resource_group'] != group:
                     raise ValueError('ROBOT_TOOL_SIDE:' + side)
         active = tuple(n for group in groups for n in profile.groups[group])
         context = tuple(sorted(names-set(active)))
@@ -212,25 +215,24 @@ class RobotSetup:
         if tool_path is not None:
             files.append(tool_path)
         files.extend(single.values())
-        for config_path in single.values():
-            collision = json.loads(config_path.read_text())['kinematics'].get('collision_model')
+        for side, config in single_configs.items():
+            collision = config['kinematics'].get('collision_model')
             if collision:
-                files.append(resolve_file(collision, config_path, packages))
+                files.append(resolve_file(collision, single[side], packages))
         mapping = None
         if raw['position_mapping'] is not None:
-            from bindu_hardware.position_mapping import PositionMapping
-            mapping = resolve_file(raw['position_mapping'], path, packages)
-            mapping_config = json.loads(mapping.read_text())
+            mapping_path = resolve_file(raw['position_mapping'], path, packages)
+            mapping_config = json.loads(mapping_path.read_text())
             # A context-only passive model joint can lack a device channel.
             mapped_names = set(mapping_config['joints'])
             missing = names - mapped_names
             if not missing <= set(profile.groups.get('passive', ())):
                 raise ValueError('ROBOT_POSITION_MAPPING_LAYOUT')
-            PositionMapping(mapping_config, names - missing)
-            files.append(mapping)
+            mapping = PositionMapping(mapping_config, names - missing)
+            files.append(mapping_path)
         digest = hashlib.sha256(b'\0'.join(p.read_bytes() for p in files)).hexdigest()
         return cls(raw['robot_id'], path, profile_path, urdf, display, base,
-                   single, tool_path, mapping, profile, active, context, digest)
+                   single, tool_path, mapping, single_configs, profile, active, context, digest)
 
     def summary(self):
         return {'robot': self.robot_id, 'configuration_sha256': self.digest,

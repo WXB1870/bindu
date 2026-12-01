@@ -13,7 +13,6 @@ from unittest.mock import Mock, patch
 
 from bindu_contracts.profile import Profile
 from bindu_hardware.position_mapping import PositionMapping
-from bindu_hardware.soem_feedback import SoemFeedbackGate
 from bindu_runtime.robot_setup import RobotSetup
 from bindu_runtime.teleop_deployment import load_deployment
 
@@ -139,16 +138,12 @@ class RobotConfigurationTests(unittest.TestCase):
         context=LaunchContext();context.launch_configurations.update(recorder_enabled='false',recording_mode='compact')
         with self.assertRaisesRegex(ValueError,'RECORDER_DISABLED_REQUIRES_OFF'):assemble(context)
 
-    def test_existing_models_and_second_real_robot_are_distinct(self):
+    def test_existing_models_are_distinct(self):
         snow = RobotSetup.load(package_share("snowbot_bringup")/'config/examples/snowbot/robot_snowbot.json', PACKAGES)
         g1 = RobotSetup.load(CONFIG/'robots/g1/robot_g1_fixture.json', PACKAGES)
         self.assertEqual((len(snow.active_joints), len(snow.context_joints)), (16, 4))
         self.assertEqual((len(g1.active_joints), len(g1.context_joints)), (16, 4))
         self.assertNotEqual(snow.active_joints, g1.active_joints)
-        dexbot = RobotSetup.load(CONFIG/'robots/wheel_gen2/robot_wheel_gen2.json', PACKAGES)
-        self.assertEqual((len(dexbot.active_joints), len(dexbot.context_joints)), (14, 5))
-        self.assertEqual(dexbot.active_joints[:7], tuple(f'left_joint{i}' for i in range(1, 8)))
-        self.assertEqual(dexbot.base_frame, 'dipan_link')
 
     def test_axis_counts_are_derived_and_native_qp_accepts_each_layout(self):
         from bindu_kinematics.bimanual import BimanualQP
@@ -271,46 +266,54 @@ class RobotConfigurationTests(unittest.TestCase):
 
 class PositionMappingTests(unittest.TestCase):
     def setUp(self):
-        self.config = json.loads((CONFIG/'robots/wheel_gen2/position_mapping_wheel_gen2.json').read_text())
+        self.config = {
+            'schema_version': 1,
+            'channels': ['wire_a', 'wire_b', 'held_a', 'held_b'],
+            'joints': {
+                joint: {'channel': channel, 'direction': direction, 'unit': 'rad', 'offset': 0.}
+                for joint, channel, direction in (('joint_a', 'wire_a', 1), ('joint_b', 'wire_b', -1))
+            },
+            'hold_channels': ['held_a', 'held_b'],
+        }
         self.mapping = PositionMapping(self.config, self.config['joints'])
         self.feedback = {n: .01*i for i, n in enumerate(self.config['channels'])}
 
-    def test_whole_frame_round_trip_and_torso_sign(self):
+    def test_whole_frame_round_trip_and_axis_sign(self):
         q = self.mapping.capture(dict(reversed(list(self.feedback.items()))))
-        self.assertEqual(q['torso_joint'], -self.feedback['tihu_t1'])
+        self.assertEqual(q['joint_b'], -self.feedback['wire_b'])
         self.assertEqual(self.mapping.encode(q), tuple(self.feedback.values()))
-        q['arm_l_joint_2'] = .5
+        q['joint_b'] = .5
         result = dict(zip(self.mapping.channels, self.mapping.encode(q)))
-        self.assertEqual(result['arm_l_joint_2'], .5)
-        self.assertEqual(len(result), 48)
+        self.assertEqual(result['wire_b'], -.5)
+        self.assertEqual(len(result), 4)
         for n in self.mapping.hold_channels: self.assertEqual(result[n], self.feedback[n])
 
     def test_no_default_zero_or_old_capture_after_failure(self):
         q = self.mapping.decode(self.feedback)
         with self.assertRaisesRegex(ValueError, 'NOT_CAPTURED'): self.mapping.encode(q)
         self.mapping.capture(self.feedback)
-        bad = dict(self.feedback); bad['tihu_t1'] = float('nan')
+        bad = dict(self.feedback); bad['wire_b'] = float('nan')
         with self.assertRaisesRegex(ValueError, 'FEEDBACK'): self.mapping.capture(bad)
         with self.assertRaisesRegex(ValueError, 'NOT_CAPTURED'): self.mapping.encode(q)
 
     def test_degrees_offsets_permutations_and_duplicate_destinations(self):
         cfg = copy.deepcopy(self.config); cfg['channels'].reverse()
-        cfg['joints']['arm_l_joint_1'].update(unit='deg', direction=-1, offset=10.)
+        cfg['joints']['joint_a'].update(unit='deg', direction=-1, offset=10.)
         mapping = PositionMapping(cfg, cfg['joints']); q = mapping.capture(self.feedback)
-        q['arm_l_joint_1'] = math.pi/2
+        q['joint_a'] = math.pi/2
         encoded = dict(zip(mapping.channels, mapping.encode(q)))
-        self.assertAlmostEqual(encoded['arm_l_joint_1'], -80.)
-        self.assertAlmostEqual(mapping.decode(encoded)['arm_l_joint_1'], math.pi/2)
-        cfg['joints']['arm_l_joint_2']['channel'] = 'arm_l_joint_1'
+        self.assertAlmostEqual(encoded['wire_a'], -80.)
+        self.assertAlmostEqual(mapping.decode(encoded)['joint_a'], math.pi/2)
+        cfg['joints']['joint_b']['channel'] = 'wire_a'
         with self.assertRaisesRegex(ValueError, 'COVERAGE'): PositionMapping(cfg, cfg['joints'])
 
     def test_calibration_overflow_invalidates_previous_capture(self):
         config = copy.deepcopy(self.config)
-        config['joints']['arm_l_joint_1']['offset'] = 1e308
+        config['joints']['joint_a']['offset'] = 1e308
         mapping = PositionMapping(config, config['joints'])
-        feedback = dict(self.feedback); feedback['arm_l_joint_1'] = 1e308
+        feedback = dict(self.feedback); feedback['wire_a'] = 1e308
         positions = mapping.capture(feedback)
-        feedback['arm_l_joint_1'] = -1e308
+        feedback['wire_a'] = -1e308
         with self.assertRaisesRegex(ValueError, 'FEEDBACK'):
             mapping.decode(feedback)
         with self.assertRaisesRegex(ValueError, 'NOT_CAPTURED'):
@@ -318,62 +321,11 @@ class PositionMappingTests(unittest.TestCase):
 
     def test_incomplete_feedback_and_partial_targets_rejected(self):
         q = self.mapping.capture(self.feedback)
-        incomplete = dict(self.feedback); incomplete.pop('tihu_t4')
+        incomplete = dict(self.feedback); incomplete.pop('held_b')
         with self.assertRaisesRegex(ValueError, 'FEEDBACK'): self.mapping.decode(incomplete)
         with self.assertRaisesRegex(ValueError, 'NOT_CAPTURED'): self.mapping.encode(q)
-        q = self.mapping.capture(self.feedback); del q['arm_l_joint_2']
+        q = self.mapping.capture(self.feedback); del q['joint_b']
         with self.assertRaisesRegex(ValueError, 'TARGET'): self.mapping.encode(q)
-
-
-class SoemFeedbackGateTests(unittest.TestCase):
-    def setUp(self):
-        self.config = json.loads((CONFIG/'robots/wheel_gen2/position_mapping_wheel_gen2.json').read_text())
-        self.names = self.config['channels']
-        self.positions = [.01*i for i in range(48)]
-        self.gate = SoemFeedbackGate(self.config)
-        self.healthy = 'alive=1 state=1 error=0 ready=1 hand_held_mask=0 write_enable=0'
-
-    def test_read_only_frame_preserves_source_time_and_sign(self):
-        self.assertIsNone(self.gate.take(10.))
-        self.gate.observe_status(self.healthy, 10.)
-        self.gate.observe_joint_state(self.names, self.positions, 10.01, 10.02)
-        stamp, mapped = self.gate.take(10.03)
-        self.assertEqual(stamp, 10.01)
-        self.assertEqual(len(mapped), 16)
-        self.assertEqual(mapped['torso_joint'], -self.positions[14])
-        self.assertIsNone(self.gate.take(10.04))
-
-    def test_fault_or_stale_status_never_relabels_old_angles(self):
-        self.gate.observe_status(self.healthy, 10.)
-        self.gate.observe_joint_state(self.names, self.positions, 10.01, 10.02)
-        self.assertIsNone(self.gate.take(10.21))
-        self.gate.observe_status(self.healthy.replace('alive=1', 'alive=0'), 10.22)
-        self.assertIsNone(self.gate.take(10.22))
-        self.gate.observe_status(self.healthy, 10.23)
-        self.assertIsNone(self.gate.take(10.23))
-        self.gate.observe_joint_state(self.names, self.positions, 10.24, 10.25)
-        self.assertIsNotNone(self.gate.take(10.25))
-        with self.assertRaisesRegex(ValueError, 'DUPLICATE'):
-            self.gate.observe_status(self.healthy + ' alive=1', 10.26)
-        self.assertIsNone(self.gate.take(10.26))
-
-    def test_invalid_frames_and_hand_feedback_are_rejected(self):
-        self.gate.observe_status(self.healthy, 10.)
-        cases = [
-            (self.names[:-1] + [self.names[0]], self.positions, 10.01, 10.02),
-            (self.names, self.positions[:-1] + [float('nan')], 10.01, 10.02),
-            (self.names, self.positions, 9.7, 10.02),
-            (self.names, self.positions, 10.2, 10.02),
-        ]
-        for names, positions, stamp, received in cases:
-            with self.subTest(stamp=stamp, names=len(set(names)), finite=math.isfinite(positions[-1])):
-                with self.assertRaisesRegex(ValueError, 'SOEM_JOINT_STATE_INVALID'):
-                    self.gate.observe_joint_state(names, positions, stamp, received)
-                self.assertIsNone(self.gate.take(received))
-        self.gate.observe_joint_state(self.names, self.positions, 10.03, 10.04)
-        self.assertIsNotNone(self.gate.take(10.04))
-        with self.assertRaisesRegex(ValueError, 'SOEM_JOINT_STATE_INVALID'):
-            self.gate.observe_joint_state(self.names, self.positions, 10.02, 10.05)
 
 
 if __name__ == '__main__':

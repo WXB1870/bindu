@@ -263,26 +263,6 @@ python3 -m tests.physics.validate_nav2_physics --output artifacts/navigation-roo
 
 本机依赖隔离解包在`artifacts/nav2-physics-2026-09-22/deps`，未修改系统Nav2安装；机器专用环境见该批`env.sh`，不能直接复制到新机器。原始扫描、物理反馈、动作与命令、路径、会话配置及失败日志均保留在该批目录；数据忽略入库，尚未远端备份。
 
+### 点云转二维扫描
 
-
-### 二代轮式 Airy 导航传感器预适配
-
-2026-10-12依据本机`../二代轮式/robot_tools_package/`的2026-09-20快照准备二代导航接入。该资料记录Orin上的速腾Airy以ROS 2 Humble在域42发布`/rslidar_points`，点云frame为`rslidar`；控制链路使用域0。雷达配置的`imu_port: 0`，没有可直接接入当前FAST-LIO的IMU证据，也没有确认逐点时间字段。资料中的工控机`ros2_shm_control`仅覆盖48通道双臂／躯干／手控制；Bindu既有`PositionMapping`只映射其中16个具名关节，不是导航底盘驱动。这些是打包时的源码事实，现场正在运行的版本仍需核对。
-
-新增`bindu_navigation`的`airy_scan_bridge`：在源域读取PointCloud2，以显式`base_from_lidar`外参投影到水平面并按底盘坐标高度切片，仅把有界`LaserScan`和`base→scan`静态TF发布到控制域。它不订阅或发布运动命令，也不把原始点云搬入控制域。输出保留采集时间；frame、字段布局、过期／倒退时间、非法外参与过稀扫描均拒绝。未观测角度为NaN未知，不标为可通行。原始点云在扫描期间未作逐点去畸变，此入口用于二维SLAM／AMCL候选链路验证；三维FAST-LIO接入与真实避障仍待验证。
-
-[`navigation_wheel_gen2_airy.json`](../../integration/bindu_runtime/config/robots/wheel_gen2/navigation_wheel_gen2_airy.json)记录快照中的话题、frame和域；`base_frame`、`base_from_lidar`、切片高度保留`null`，配置检查会报`AIRY_CALIBRATION_REQUIRED`。必须根据真机模型、安装标定和现场扫描填入后才可启动。安装包内检查入口为`ros2 run bindu_navigation airy_scan_bridge --config /绝对路径/已标定配置.json --check`；检查成功后去掉`--check`才运行仅传感器桥接。扫描输出默认为`/bindu_navigation/navigation/scan`，合成水平扫描frame为`wheel_gen2_nav_scan`，与目标Nav2命名空间的`tf_static`配套；实际名称和跨机时钟还需现场核对。Nav2接入此扫描时必须启用`require_scan:=true`，使断流不能靠旧定位继续运行。
-
-本地验证：Jazzy目标包隔离构建、5项点云／配置检查、17项既有导航回归及两个隔离ROS域的合成点云→扫描＋静态TF联调通过；Ubuntu22.04/Humble无网络只读容器中，`bindu_interfaces`和`bindu_navigation`两包隔离构建、同5项检查及跨域扫描／TF联调也通过。另用Python3.10完成语法检查。上述检查使用合成数据，真机导航仍待验证。
-
-2026-10-12真机传感器检查：经S600访问Orin，先只读盘点，再短时运行Airy单个驱动节点（域42）采样，随后确认进程已退出；未启动运控、底盘或导航。Airy测量／配置UDP端口6699／7788均收到来自`192.168.1.200`的1248字节包。10秒内订阅到99帧`/rslidar_points`和22331个`/rslidar_packets`；点云frame为`rslidar`，组织尺寸96×900、每点16字节，字段为float32 `x/y/z/intensity`，一次样本的消息时间戳距Orin当前时间约0.146秒。这确认了话题和基础字段与二维桥接输入匹配，尚未用实测安装外参运行桥接或验证其导航扫描。Airy配置`imu_port: 0`，实际点云也没有逐点`time`字段，不能直接接入当前要求IMU和逐点时间的FAST-LIO。S600与Orin的短时SSH时钟差估计约0.1秒，仍需正式同步与时间链核对。
-
-用户确认Airy位于机器人胸口。资料中T1/T2为可动躯干轴；现场模型仅有一个`torso_joint`，没有第二躯干关节或雷达安装link。因此，在证明雷达刚性固定于底盘或躯干受控锁定并持续监测前，当前桥接的固定`base→scan`外参不能用于躯干活动时的建图/导航；后续需要实测胸口外参、完整运动链和与点云时间对齐的关节反馈，或采用确实固定的装配。高位扫描还需单独检查低矮障碍覆盖。`navigation_wheel_gen2_airy.json`的外参、高度切片继续保持`null`并拒绝启动。
-
-其余传感器盘点：Orin枚举到D455、D435I及两台普通相机，已有`realsense2_camera` ROS包，但检查时没有相机／IMU话题；不能把D435I的IMU硬件等同于已标定且时间同步的LIO输入。超声波`/dev/ultrasonic`存在，一轮8路Modbus读取均有应答，其中3路测得距离、5路返回“无目标或未接探头”，单轮不能判定后5路故障；当前无超声波ROS发布节点。底盘速度／里程计／停车反馈、雷达外参、地图和低位避障仍未验收；Dexbot-2 的位置控制配方用于固定底盘模拟器，导航装配仍待补齐。
-
-2026-10-12补查关节现场链路：S600的`~/Documents/SOEM-demo/src/ros2_shm_control/install_ros`已安装`soem_shm_control`，含`ros2_shm_bridge`和`shm_simulator`；仅检查系统默认ROS环境会漏掉此覆盖层。现场检查时RT控制器、桥接均未运行，默认共享内存和域0关节反馈话题不存在。桥接源码在100Hz计时回调中写共享内存命令槽，即使没有有效上游目标也写`enable=0`；资料中的实机RT启动参数`--auto-start`会复位并移动手指，属于运动操作；只读状态查询需使用独立的观察入口。本机文档列明48通道名称、ROS话题、状态门槛和组包协议；实际关节测量与现场运动验证尚未完成。
-
-新增`soem_joint_feedback`只读ROS入口：订阅已有`/robot/joint_states`和`/robot/shm_status`，仅在48通道完整、有限、时间单调且≤200ms、状态`alive=1/ready=1/error=0/hand_held_mask=0`时，按现有`PositionMapping`输出16轴到`/bindu_wheel_gen2/joint_states`，保留来源消息时间；状态异常、反馈过期或重名通道均不发布。入口无`RobotCommand`发布者，不装配运动执行器。编译后运行命令为`ros2 run bindu_runtime soem_joint_feedback --mapping /绝对路径/position_mapping_wheel_gen2.json`；此入口本身不会启动RT或底层桥接，现场尚未持续部署。模型尚缺第二躯干轴和雷达安装链，胸口雷达动态TF还需补齐模型并核对安装关系。
-
-验证：本地Jazzy重建`bindu_hardware`和`bindu_runtime`、8项相关映射／反馈测试通过；首轮`bindu_runtime --symlink-install`因旧生成安装目录冲突失败，清理该包忽略入库的`build/install`生成目录后重建通过。本地隔离ROS域合成48轴→16轴通过，检查命令话题发布者数为0。S600的Humble上另以独立ROS域和独立共享内存启动**无硬件**`shm_simulator`、已安装底层桥接及临时Bindu只读入口，收到16轴`JointState`，命令话题发布者数为0；进程、临时文件及共享内存均已清理。未启动EtherCAT RT、未接触真机关节，命令/停止/接管后端仍未实现。
+`airy_scan_bridge` 使用配置的外参和高度切片把点云转换为有界扫描，并保留采集时间。可用 `ros2 run bindu_navigation airy_scan_bridge --config /绝对路径/已标定配置.json --check` 检查外部机器人配方。

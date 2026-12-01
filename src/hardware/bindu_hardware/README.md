@@ -37,7 +37,7 @@ ros2 launch bindu_runtime snowbot_adapter.launch.py \
 
 - 分开维护设备驱动、命令路由和反馈汇总；`RobotIO` 负责组合这些组件。
 - 保留反馈来源、源时间、仿真标记与未知速度，汇总停止失败，支持底盘里程计和关节位置映射。
-- Snowbot 底层位置适配与二代 SOEM 只读反馈分别维护；配置映射需要与实机关节顺序和单位一致。
+设备映射配置由外部机器人包维护，通道顺序和单位需与设备协议一致。
 - 模拟驱动用于协议和行为验证，物理仿真使用独立后端；真实设备运动与标定仍需现场验收。
 
 ## Snowbot 位置接入
@@ -59,13 +59,12 @@ ros2 launch bindu_runtime snowbot_adapter.launch.py \
 | [robot_io/odometry.py](bindu_hardware/robot_io/odometry.py) | 轮式底盘里程计 |
 | [drivers/](bindu_hardware/drivers) | 模拟关节、手、底盘及外部物理仿真驱动 |
 | [snowbot.py](../../../../../snowbot/src/snowbot_hardware/snowbot_hardware/protocol.py) / [position_mapping.py](bindu_hardware/position_mapping.py) | 底层位置接口与配置映射 |
-| [soem_feedback.py](bindu_hardware/soem_feedback.py) | 二代 SOEM 反馈转换 |
 
 ## 接入与验证
 
-设备选择在 [device_assembly.py](../../integration/bindu_runtime/bindu_runtime/device_assembly.py) 完成。Snowbot ROS 适配入口为 [snowbot_adapter.py](../../../../../snowbot/src/snowbot_hardware/snowbot_hardware/adapter.py)，二代反馈入口为 [soem_joint_feedback.py](../../integration/bindu_runtime/bindu_runtime/soem_joint_feedback.py)。
+设备选择在 [device_assembly.py](../../integration/bindu_runtime/bindu_runtime/device_assembly.py) 完成。Snowbot ROS 适配入口为 [snowbot_adapter.py](../../../../../snowbot/src/snowbot_hardware/snowbot_hardware/adapter.py)。
 
-- 配置示例：[Snowbot 底层位置](../../../../../snowbot/src/snowbot_bringup/config/examples/snowbot/snowbot_vendor_position.json)、[二代位置映射](../../integration/bindu_runtime/config/robots/wheel_gen2/position_mapping_wheel_gen2.json)。
+- 配置示例：[Snowbot 底层位置](../../../../../snowbot/src/snowbot_bringup/config/examples/snowbot/snowbot_vendor_position.json)。
 - 行为检查：[物理反馈](../../../tests/unit/test_physics.py)、[里程计](../../../tests/unit/test_odometry.py)、[Snowbot 适配](../../../tests/unit/test_snowbot_adapter.py)。
 - 接入步骤和限制：[Snowbot 位置控制适配层](#snowbot-位置控制适配层)。
 

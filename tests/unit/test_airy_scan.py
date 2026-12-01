@@ -1,5 +1,4 @@
 """Airy boundary checks use synthetic ROS messages and never open a device."""
-from tests.support.paths import ROOT
 import copy
 import json
 import math
@@ -14,17 +13,21 @@ from std_msgs.msg import Header
 from bindu_navigation.airy_scan import AiryScanConfig, cloud_stamp, project_cloud
 
 
-CONFIG = ROOT/'src/integration/bindu_runtime/config/robots/wheel_gen2/navigation_wheel_gen2_airy.json'
-
-
-def calibrated():
-    data = json.loads(CONFIG.read_text())
-    data.update(base_frame='base_link', base_from_lidar=[.4, 0., .6, 0., 0., 0., 1.],
-                min_height=.1, max_height=.9, min_bins=1)
+def load_config(**overrides):
+    data = dict(source_domain=42, control_domain=0, source_topic='/rslidar_points',
+                scan_topic='/scan', source_frame='rslidar', base_frame=None, scan_frame='test_scan',
+                base_from_lidar=None, min_height=None, max_height=None, min_range=.3, max_range=10.,
+                bins=720, min_bins=1, max_points=200000, max_input_age=.3)
+    data.update(overrides)
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder)/'sensor.json'
         path.write_text(json.dumps(data))
         return AiryScanConfig.load(path)
+
+
+def calibrated():
+    return load_config(base_frame='base_link', base_from_lidar=[.4, 0., .6, 0., 0., 0., 1.],
+                       min_height=.1, max_height=.9)
 
 
 def cloud(points, stamp=100.):
@@ -36,9 +39,9 @@ def cloud(points, stamp=100.):
 
 
 class AiryScanTests(unittest.TestCase):
-    def test_document_snapshot_requires_measured_calibration(self):
+    def test_scan_requires_measured_calibration(self):
         with self.assertRaisesRegex(ValueError, 'AIRY_CALIBRATION_REQUIRED'):
-            AiryScanConfig.load(CONFIG)
+            load_config()
         config = calibrated()
         self.assertEqual((config.source_domain, config.control_domain), (42, 0))
         self.assertEqual(config.source_topic, '/rslidar_points')
@@ -48,7 +51,7 @@ class AiryScanTests(unittest.TestCase):
         scan = project_cloud(message, calibrated(), 100.1)
         self.assertEqual(cloud_stamp(message), 100.)
         self.assertEqual(scan.header.stamp, message.header.stamp)
-        self.assertEqual(scan.header.frame_id, 'wheel_gen2_nav_scan')
+        self.assertEqual(scan.header.frame_id, 'test_scan')
         ranges = [value for value in scan.ranges if math.isfinite(value)]
         self.assertEqual(sorted(ranges), [2., 2.])
         self.assertTrue(any(math.isnan(value) for value in scan.ranges))
@@ -83,14 +86,9 @@ class AiryScanTests(unittest.TestCase):
         config = calibrated()
         with self.assertRaisesRegex(ValueError, 'AIRY_SCAN_TOO_SPARSE'):
             project_cloud(cloud([[2., 0., 2.]]), config, 100.1)
-        raw = json.loads(CONFIG.read_text())
-        raw.update(base_frame='base_link', base_from_lidar=[0., 0., 0., 0., 0., 0., 0.],
-                   min_height=0., max_height=1.)
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder)/'bad.json'
-            path.write_text(json.dumps(raw))
-            with self.assertRaisesRegex(ValueError, 'AIRY_EXTRINSIC'):
-                AiryScanConfig.load(path)
+        with self.assertRaisesRegex(ValueError, 'AIRY_EXTRINSIC'):
+            load_config(base_frame='base_link', base_from_lidar=[0., 0., 0., 0., 0., 0., 0.],
+                        min_height=0., max_height=1.)
 
 
 if __name__ == '__main__':

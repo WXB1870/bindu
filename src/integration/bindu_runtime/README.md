@@ -105,13 +105,12 @@ Snowbot 当前配方、模型、设备适配及 PICO 操作分别由独立工作
 | [robots/snowbot/](../../../../../snowbot/src/snowbot_bringup/config/robots/snowbot) | 本体、位置执行、单／双臂、PICO及物理参数；真实接口与仿真分别维护，见下表 |
 | [robots/g1/](config/robots/g1) | 临时G1模型、执行限制、单／双臂及碰撞检查，均用于模拟验证 |
 | [robots/huawei_v34/](config/robots/huawei_v34) | 旧单臂模型的执行与遥操作模拟基线 |
-| [robots/wheel_gen2/](config/robots/wheel_gen2) | Dexbot-2 固定底盘模拟器配方、历史位置映射及 Airy 预适配 |
 | [navigation/](config/navigation) | LIO／定位算法参数、导航站点、仿真房间及传感器扰动；真机还需模型与标定 |
 | [vla/](config/vla) | Pi客户端及回环示例，真实模型服务待联调 |
 | [simulation/](config/simulation) | 通用模拟执行参数，用于接口与任务验证 |
 | [tests/config/](../../../tests/config) | 验证专用夹具，不安装到运行包 |
 
-运行包提供参数配置与示例；真机配置需按对应设备与现场条件选择；新增配置按职责放入对应目录。Snowbot源位置接口保留`snowbot_vendor_position.json`，真机工具装配使用`snowbot_real_position.json`；二代的[position_mapping_wheel_gen2.json](config/robots/wheel_gen2/position_mapping_wheel_gen2.json)维护通道／单位／方向映射，[navigation_wheel_gen2_airy.json](config/robots/wheel_gen2/navigation_wheel_gen2_airy.json)尚缺基座系、外参与高度范围。Dexbot-2 的模型、profile 和遥操作入口见[固定底盘模拟器](#dexbot-2-固定底盘模拟器)。`robot_snowbot.json`当前绑定仿真profile。真机位置链使用下表专用配方，完整PICO开合／虚握流程仍待实体适配。
+运行包提供通用参数配置。外部机器人包维护各自的模型、通道映射、标定及实机配方。
 
 安装保持相同目录结构。旧`teleop_snowbot_deployment.json`并入`deployments/teleop_robot_deployment.json`，schema 1读取仍兼容；升级需重建运行包并更新外部脚本中的旧平铺路径。
 
@@ -345,7 +344,7 @@ ros2 topic echo /bindu_snowbot/teleop/mode_state
 
 ### 手动选择本体与自由度
 
-Snowbot 与二代轮式是两个独立真机目标，分别维护配置，不共享型号专用关节映射、标定或握持参数。`robot_snowbot.json` 当前可运行已有运动学模拟；`robot_wheel_gen2.json` 对应 Dexbot-2 固定底盘共用执行入口。G1 的 `robot_g1_fixture.json` 仅作既有模型兼容验证。
+外部机器人包分别维护机型专用关节映射和标定。G1 的 `robot_g1_fixture.json` 用于既有模型兼容回归。
 
 默认`teleop_only.launch.py`读取`config/deployments/teleop_robot_deployment.json`（schema 2），通过`robot_config`选择模型、profile、单臂和工具配置。旧`teleop_snowbot_deployment.json`示例已并入该入口；schema 1解析与`snowbot_sim.launch.py`参数仍兼容。分类位置与升级要求见[运行装配的配置目录](#配置目录)。
 
@@ -363,7 +362,7 @@ ros2 launch bindu_runtime teleop_only.launch.py config:=/absolute/path/deploymen
 | 位置 | 新增文件与职责 |
 |---|---|
 | `src/integration/bindu_runtime/bindu_runtime/` | `robot_setup.py` 校验本体；`teleop_assembly.py` 统一新旧启动装配 |
-| `src/integration/bindu_runtime/config/` | `robot_snowbot.json`、`robot_wheel_gen2.json` 分别登记两台真机目标；`robot_g1_fixture.json` 只作回归；`teleop_robot_deployment.json` 选择启动参数；`position_mapping_wheel_gen2.json` 描述协议映射 |
+| `src/integration/bindu_runtime/config/` | `robot_snowbot.json` 供 Snowbot 装配，`robot_g1_fixture.json` 用于回归，`teleop_robot_deployment.json` 选择启动参数 |
 | `src/integration/bindu_runtime/launch/` | `robot_teleop.launch.py` 通用入口 |
 | `src/hardware/bindu_hardware/bindu_hardware/` | `position_mapping.py` 双向位置转换，不负责设备通信 |
 | `tests/` | `test_robot_configuration.py` 检查自由度组合、配置拒绝及协议映射 |
@@ -378,300 +377,6 @@ ros2 launch bindu_runtime teleop_only.launch.py config:=/absolute/path/deploymen
 本体配置中的相对路径以**本体配置文件**为基准，模型可用 `package://包名/相对路径` 从ament安装索引查找。既有单臂/工具配置内部的`urdf`和工具碰撞`demo.display_urdf`仍相对所选控制URDF目录，单臂`collision_model`相对单臂配置文件；复制配置时须保留这些路径约定。启动前检查模型树、标量关节类型、分组和限位覆盖、末端frame、左右组对应以及完整实测上下文。控制与显示模型的关节树、类型、转轴及固定/活动关节安装变换须一致，显示模型不能多出无反馈的活动轴；工具碰撞检查必须引用所选显示模型。这是模型和配置的交叉检查，求解器及工具几何的进一步预检仍在建立会话时执行。固定/被动/mimic并非“补零的活动关节”：当前求解器不支持的关节类型或耦合会明确拒绝；不参与求解的活动关节仍须在profile中提供反馈。非零区间限位现在合法，运动学模拟仅为这些轴选择区间内的初值，不据此生成真实准备动作。
 
 配置摘要包含模型自由度、工具活动关节、测量上下文和SHA256。新入口的Bindu运行节点复核模型、profile、工具、单臂/碰撞配置及可选映射的同一指纹，外部`robot_state_publisher`使用装配时读取的URDF；发现启动期间配置变化就拒绝启动。更换本体应停用并重启装配，不在运动会话中热换。
-
-**二代位置协议映射范围。** `position_mapping_wheel_gen2.json` 根据2026-09-20资料中的`ipc_protocol.hpp`和`rt_robot_config.hpp`定义：14臂轴及2躯干轴映射到48通道，两个躯干模型角均取硬件角的负值，其余32通道明确列为保持通道。`PositionMapping`只负责严格双向转换与整包组装；须先由调用方确认反馈新鲜、控制权及接管条件，再捕获保持值。无捕获、部分目标、缺失/NaN反馈、重复映射会拒绝，坏反馈、标定换算后的非有限结果或失败重捕获会废弃旧保持值。此映射不是ROS硬件驱动，不能把保持手指角度等同于可靠夹持，也未实现`tight`到灵巧手的实体动作。
-
-### Dexbot-2 固定底盘模拟器
-
-[本体配置](config/robots/wheel_gen2/robot_wheel_gen2.json) 的运动学取自 S600 安装目录
-`s600_bringup/model/s600.urdf`。独立遥控两臂各七轴，身体四轴和手指通道以会话开始的反馈为线端保持值。
-小腿角按现场模型的 `-0.5 × datui_joint` 推导。模型与线端均使用弧度，这一版控制模型只包含运动学和惯性。
-保留旧版 16 关节映射供原只读入口使用。新的适配器使用 [Dexbot-2 映射](config/robots/wheel_gen2/position_mapping_dexbot2.json)。
-
-加载 ROS 2、Bindu 和 `soem_shm_control` 工作区后，在独立 ROS 域的各个终端设置
-`ROS_DOMAIN_ID=94`、`ROS_LOCALHOST_ONLY=1`。桥和模拟器共用新的测试 SHM 名称：
-
-```bash
-ros2 run soem_shm_control shm_simulator --shm /dexbot2_orin_sim --auto-arm --print-rx
-ros2 run soem_shm_control ros2_shm_bridge --ros-args \
-  -p shm_name:=/dexbot2_orin_sim \
-  -p command_topic:=/dexbot2_sim/joint_position_command \
-  -p state_topic:=/dexbot2_sim/joint_states -p status_topic:=/dexbot2_sim/shm_status
-ros2 run bindu_runtime dexbot2_sim
-```
-
-遥操作订阅同一命名空间的 `teleop/vr/input`。用 Bindu `vr_input` 产生
-`runtime_mode=simulation`、`side=both` 的输入，Pinocchio/CasADi 需与该 ROS Python ABI 匹配。
-选择控制源或取消分别调用 `/dexbot2_sim/teleop`、`/dexbot2_sim/mpc`、`/dexbot2_sim/cancel`，
-服务类型为 `std_srvs/srv/Trigger`。需要 MPC 时，用配套算例启动 Orin 节点：
-
-```bash
-cfg="$(ros2 pkg prefix --share bindu_runtime)/config/robots/wheel_gen2"
-model="$(ros2 pkg prefix --share bindu_description)/urdf/dexbot2_kinematic.urdf"
-codegen="$(mktemp -d)"
-ros2 run bindu_runtime dexbot2_sim --ros-args \
-  -p mpc_command:="['/absolute/path/ocs2_bridge','$cfg/mpc_fixed_base_sim.info','$model','$codegen','$cfg/mpc_wrist_probe_sim.txt','fixed-arm','1','1']"
-```
-
-OCS2 使用论文项目的 `仿真闭环/自主全流程/ocs2_bridge.cpp` 编译入口。算例在身体零位固定五个上下文关节，给右腕
-一段几何参考。目标文件每行依次为时间、末端 XYZ 和四元数 XYZW。替换算例时，求解器的具名输出应覆盖双臂，
-并将身体固定在与反馈相符的构型。
-
-`/dexbot2_sim/state` 提供软件会话、上次发送时间、桥上游样本和 RT 接纳样本。结合模拟器 `--print-rx` 与
-`/dexbot2_sim/joint_states` 可对照已接纳目标和实测。模拟器将已接纳位置作为设备参考，并对模拟实测限速。
-真实 RT 的 CSP 内部参考需用现场的读数单独关联。
-源切换先撤销旧软件会话，等待模拟器报告 Disarmed，再从新测量启动。反馈或计算失联时停流，由设备看门狗处理。
-
-2026-11-30，116 上用真实 IK、OCS2、关节桥和共享内存模拟器完成遥操作→MPC→遥操作、取消与 VR 断流。
-测试目录为 `/tmp/dexbot2-orin-sim.MjSRAg`，记录见 `graph.log`、`bridge.log` 和 `rt.log`。
-
-### Dexbot-2 固定底盘实机入口
-
-Orin 的 `dexbot2_real` 直接向 `/robot/joint_position_command` 发布，S600 保留
-`ros2_shm_bridge → SOEM RT`。台架启动前由操作者关闭旧 PICO 或 SDK 的命令发布者。
-给 S600 的更新版关节桥设置 `arm_observation:=true`。
-该参数扩展 `/robot/shm_status`，沿用两机安装的 `RobotCommand` 消息和 S600 当前共享内存协议。
-用 `upstream_stamp_ns` 及同序号的 `upstream_sample`、`accepted` 对照上游命令。
-`rt_ns`、`q48`、`csp_reference` 和 `drive_csp_kp` 来自同一个 RT 样本，分别记录时间、实测角、臂位置参考和
-放行位置输出的臂轴已读回的原始驱动 Kp。缺少 `drive_csp_kp` 时入口仍可读反馈，`prepare` 返回
-`DEXBOT2_RT_CSP_FEEDBACK_REQUIRED`。现场 RT 也会发布 `sim_restart=1` 表示支持主动释放。
-
-```bash
-# 观察 RT 状态。默认 command_enabled=false。
-ros2 run bindu_runtime dexbot2_real
-```
-
-在 Orin 加载 ROS 2 Humble、已有 `soem_shm_control` 消息工作区，以及按
-[`requirements-teleop.txt`](../../../tools/requirements/requirements-teleop.txt) 准备的 Python 3.10 环境。
-若通过 `PYTHONPATH` 暴露该环境的包，将 `/usr/lib/python3.10` 放在包目录前，避免 Vuer 的旧 `argparse` 覆盖标准库。
-例如在已激活 Python 环境的终端，从 Bindu 源码根目录构建本入口实际使用的包：
-
-```bash
-teleop_site="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
-export PYTHONPATH="/usr/lib/python3.10:$teleop_site:$teleop_site/cmeel.prefix/lib/python3.10/site-packages${PYTHONPATH:+:$PYTHONPATH}"
-export LD_LIBRARY_PATH="$teleop_site/cmeel.prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-colcon build --base-paths \
-  src/shared/bindu_interfaces src/shared/bindu_contracts \
-  src/hardware/bindu_hardware src/hardware/bindu_description \
-  src/capabilities/bindu_teleoperation src/capabilities/bindu_kinematics \
-  src/integration/bindu_runtime
-source install/local_setup.bash
-```
-
-S600 需要同时重建关节桥和现场所选的 CSP RT 目标。回执用现有共享内存槽和保留能力字段，
-`RobotCommand` 与共享内存布局保持兼容。控制工具本地快照与 `.118` 的躯干角度范围有差别，
-需在现场源码上应用增量补丁，保留现场限位。在控制工具仓库根目录导出：
-
-```bash
-s600_package='工控机_控制/src/ros2_shm_control'
-git diff --relative="$s600_package" efc5b20^ a12c8ec -- \
-  "$s600_package/CMakeLists.txt" "$s600_package/ros2_shm_bridge.cpp" \
-  "$s600_package/ipc_protocol.hpp" "$s600_package/ipc_mapping.hpp" \
-  "$s600_package/right_arm_pdo.hpp" "$s600_package/msg/RightArmPdo.msg" \
-  "$s600_package/robot_rt_shm.cpp" "$s600_package/rt_shm_adapter.inc" > /tmp/dexbot2-s600.patch
-```
-
-在现场 `~/Documents/SOEM-demo` 检查上下文，确认能保留该机改动后应用。在控制包目录运行既有
-`build_ros.sh` 和 `build_rt.sh`。若沿用现场的 `--arm-csp-sliced-test`，还需构建该参数实际选中的目标：
-
-```bash
-git -C "$HOME/Documents/SOEM-demo" apply --check --directory=src/ros2_shm_control /tmp/dexbot2-s600.patch
-git -C "$HOME/Documents/SOEM-demo" apply --directory=src/ros2_shm_control /tmp/dexbot2-s600.patch
-cd "$HOME/Documents/SOEM-demo/src/ros2_shm_control"
-bash build_ros.sh
-bash build_rt.sh
-CONDA_PREFIX=/home/mobilebot/miniconda3/envs/mujoco \
-  xmake build -P "$PWD" -F "$PWD/xmake.lua" robot_rt_shm_arm_csp_sliced_test
-```
-
-现场启动关节桥时为 `run_bridge.sh` 追加 `--ros-args -p arm_observation:=true`。
-现场操作者完成手部复位，保持 RT 在 Disarmed，待 Orin `prepare` 就绪后在 S600 本地接管。
-原配方的 `--auto-start` 同时触发复位和接管，绕过了这两个步骤的等待顺序。
-允许命令的 Orin 配方须显式设置 `command_enabled:=true` 和 14 路 `arm_kp_raw`。
-现场分片 CSP 的模式 2 固定使用 14 路原始 Kp 300。Orin 核对 RT 读回的值并在不一致时结束接管。
-遥操作沿用 Bindu `vr_input`，配置 `runtime_mode=real`、`side=both`。
-固定底盘 MPC 只需提供本机编译的 `ocs2_bridge` 可执行路径，可用 `right_wrist_displacement_m`
-指定基座系右腕位移，默认位移为零。配套任务使用右手末端 frame 和双臂各七轴。
-每次切入 MPC 时从当前实测腕位姿起步，并以实测关节构型求解。速度转位置沿用刚确认的 RT 保持参考，
-使负载下参考与实测有偏差时也能连续接管。
-双臂的 MPC 积分目标同时满足当前 RT 位置参考的 ±2° 和实测位置的 ±3°。运行中已发目标越出实测跟随范围时，执行会话仍会停止。
-
-| Orin 私有服务 | 行为 |
-|---|---|
-| `prepare` | 检查 S600 处于干净的 Disarmed 状态后建立唯一发布端点，等待现场在 S600 本地接管。进入 Waiting 后才发送实测姿态的零力首帧，等待 14 臂轴的已验证 CSP 增益和位置输出回执，再观察位置保持。 |
-| `teleop` / `mpc` | 从已确认的保持开始。换源先结束旧会话，以 RT 当前臂参考建立保持，观察到新的停稳窗口后，从实测开启新源。 |
-| `cancel` | 结束控制源，保留有反馈的 CSP 保持。 |
-| `release` | 若正在控制，先保持并观察停稳。随后撤掉发布端点，等待 S600 的 Disarmed 回执。下一轮仍由现场接管。 |
-
-配置 `right_hand_release_rad` 后，任务可通过 `~/open_right_hand` 提交有限右手松开动作。
-配置填写经现场确认的 15 路设备弧度位置，按拇、食、中、无名、小指排列，每指为末节俯仰、关节俯仰、偏航。
-服务复用 `bindu_interfaces/srv/GripperControl`。在 CSP 保持且无选中源时，发送 `operation="open"`、
-`side="right"`、当前 `~/state` 的 `epoch`、请求时刻 `stamp` 和最长 0.4 秒 `valid_for`。
-有 Tracer 时还需完成上一轮停车确认并有新鲜静止反馈。
-
-服务成功表示 Orin 已发送。`~/state.right_hand` 记录动作号、结果和 RT 的 `[动作号, 阶段, 结果]`。
-任务以 `outcome="reached"` 确认 RT 到位并回到待机，再推进到撤离。动作执行中切换控制源会被拒绝。
-此时调用 `cancel` 或 `release` 释放整条 S600 RT 会话，由 RT 完成设备侧退出。新会话由现场重新接管。
-
-源、反馈或驱动模式失效时撤掉发布端点。S600 按选定 RT 参数执行断流动作，故障后须重新启动 Orin 入口。
-控制服务支持 ROS 命名空间，同一台 S600 的设备话题仍由一个执行出口独占。
-同一 Orin 上，同一 ROS 域内并发调用 `prepare` 时，先取得本机占用的进程建立发布端点。关闭端点时释放占用。
-软件报告的 CSP 保持、RT 释放回执和现场确认的物理停稳分别记录。
-
-2026-12-01，116 在独立 ROS 域用按 .118 协议编译的关节桥及无硬件 CSP 夹具完成接管、互切、取消、释放、
-重新接管和断流，并复验原共享内存模拟链路。实机协议验证日志见
-`116:/tmp/dexbot2-orin-sim.MjSRAg/real-protocol.8aE8Tr/graph.log`。
-同机隔离的 Humble/Python 3.10 容器完成安装构建。通过 `ros2 run` 启动的只读实例与控制实例在不同
-ROS 命名空间中共存，控制实例完成接管、IK 遥控、取消保持和释放。该轮使用 x86_64 和无硬件 RT 夹具，
-记录见 `116:/tmp/dexbot2-orin-sim.MjSRAg/humble-install.7MKjEb/installed-graph.log`。
-早期测试用保存的 `.118` 协议头在上述容器中复现了关节桥单文件补丁、`build_ros.sh` 安装和 `run_bridge.sh` 启动。
-RT 夹具将大腿角置为 −90°，完成接管、CSP 保持和释放，指令保持该角度。
-工具包自带测试有 13 项通过，GUI 项因容器缺 PyQt5 未能运行。
-安装后接管日志见 `116:/tmp/dexbot2-orin-sim.MjSRAg/deployment-bridge.3WvEkp/site-entry-graph.log`。
-回执修订后，116 Jazzy 用 600 ms 的增益读回延迟重测了零力接管、保持、遥操作和 MPC 互切、取消、释放、
-再次接管与断流。另用保存的现场协议头编译链接本地分片 CSP RT 源码，未启动该二进制。
-Humble/Python 3.10 用按修订协议编译安装的桥及更新的 Bindu 模块复验接管、保持和释放。
-证据位于 `116:/tmp/dexbot2-orin-sim.MjSRAg/csp-feedback.lJ5Bjn/` 的
-`real-protocol.XduYwb/graph.log`、`native-build.log` 和 `humble-site.1vKe80/site-entry-graph.log`。
-现场依次确认双方编译和时间窗、48 路反馈、本地接管后的保持、小幅遥控、几何闭环、互切和停止，
-再比较实机的 Orin 目标、RT 参考和实测，判断插值与跟随延迟。
-
-#### Dexbot-2 在线末端参考
-
-设置 Orin 的 `mpc_reference_topic:=mpc/reference` 后，`mpc` 服务选择在线参考。上游使用
-`trajectory_msgs/msg/MultiDOFJointTrajectory`，`header.frame_id` 填本体基座 `dipan_link`，
-`joint_names` 填 `[right_hand]`。每点含一个绝对位姿变换，位置为米，旋转为 XYZW 四元数。
-`header.stamp` 为轨迹源时间，每点用递增的 `time_from_start` 确定目标时刻，最后一点是轨迹的有效期限。
-提供者保留名义参考的原始时间，延迟收到的旧解不能借重新盖戳进入新会话。
-
-Orin 在换源后的 CSP 保持中等待新参考，用实测腕位姿建立初始参考，并通过已有
-`--reference-updates` 逐次更新 OCS2。首段在实测锚点之后才使用未来轨迹点。
-收到切换前的轨迹时继续保持。执行中轨迹到期后撤掉关节发布端点，并报告
-`DEXBOT2_MPC_REFERENCE_EXPIRED`。留空话题参数时使用原几何参考。
-
-116 用实际 OCS2 与软件 RT 夹具通过在线参考、几何参考、双向互切和断流验证。
-在线回归核对了旧轨迹的时效、右臂响应和最后一点过期导致的 RT 会话释放。
-日志见 `116:/tmp/dexbot2-orin-sim.MjSRAg/online-reference.PnddzY/` 的
-`real-protocol.9h9XaQ/graph.log` 和 `real-protocol.8GFVKm/graph.log`。
-
-#### Dexbot-2 固定底盘 π0.5 名义参考
-
-论文项目的 `仿真闭环/系统联调/s600_pi_reference.py` 在 Orin 上读取前视 RGB 和 S600 关节快照，
-向 P1 OpenPI 服务发送观测，将柜门系的 10 帧右腕增量转换为 `mpc/reference`。安装 OpenPI
-客户端的 `msgpack_numpy`、支持同步接口的 `websockets` 和 Pillow，沿用 Bindu 的 Pinocchio 环境。
-启动时填写下列 ROS 参数。
-
-- `front_rgb_topic` 使用带采集时间戳的 `sensor_msgs/Image`。相机、Orin 与 S600 使用同一时间基准。
-- `policy_url` 与 `policy_checkpoint` 指向已预热的 P1 服务及服务元数据中的检查点路径。
-- `pi_calibration` 指向现场 JSON，填写 `reference_frame` 为 `dipan_link`、
-  `reference_from_cabinet_xyzw`、`wrist_from_tcp_xyzw` 以及弧度制 `drive_from_cad_yaw_rad`。
-  两组位姿均为 xyz 加 XYZW 四元数。
-
-执行状态中的 `mpc_applied_reference` 提供 Orin 首次发布该参考对应关节命令的时间。上游用该回报
-延续已应用的名义轨迹。RT 接纳仍通过 `accepted` 和 `upstream_sample` 判断。每个轨迹的最后时间是
-图像采集后一秒，推理延迟会消耗这段时限。换源和断流沿用上述在线参考语义。
-
-#### Dexbot-2 右臂 PDO 遥测
-
-右臂采样使用项目配对的 S600 控制包。从同一版本构建本机选定的 CSP RT 与关节桥，并在
-Orin 的 Humble 工作区用对应的 `soem_shm_control` 生成消息。RT 参数 `--right-arm-pdo`
-开启独立共享内存快照，关节桥参数 `right_arm_pdo_topic:=/robot/right_arm_pdo`
-将最新样本通过 ROS 2 发布。关闭这两个选项即可按固定底盘配方运行。
-
-`soem_shm_control/msg/RightArmPdo` 按 `arm_r_joint_1` 至 `arm_r_joint_7` 的顺序提供七轴位置、速度、
-状态字、有符号原始 `0x6077` 和逐轴有效位。整条样本共用 S600 RT 周期号、接纳样本号和单调时间戳。
-关节桥名义发布频率 250 Hz，使用源周期和时间戳判断间隔。全总线 WKC 无效或 RT 停止时有效位清零。
-S600 现场标定前，以原始计数记录，避免把计数解释为 N·m。
-
-最新版本同时带该快照的左臂、TiHu 四轴和右手位置，分组沿用 `RobotCommand` 顺序。
-不可用的机体观测及短暂失效的手指位置以 NaN 表示。移动估计还需把 Tracer 观测与该 RT 时钟对齐，
-并核对右手通道到估计模型关节的映射。
-
-116 用保存的现场协议头完成分片 CSP RT 的编译链接。Jazzy 固定底盘回归收到 1,520 条右臂样本，
-隔离 Humble 安装后收到 534 条。证据位于 `116:/tmp/dexbot2-orin-sim.MjSRAg/right-arm-pdo.hDML98/`。
-
-#### Dexbot-2 固定底盘顺应
-
-需要顺应时，使用论文项目 `仿真闭环/主动补偿验证/s600_compliance.py` 启动同一个
-`dexbot2_real` 节点。它传入该项目现有的右臂载荷估计与水平顺应，复用上一节的 PDO 输入和 MPC 在线参考。
-应用使用 `compliance_calibration` 指向该工位的标定文件。名义参考与 OCS2 仍走同一个关节出口。
-现场参数、标定文件字段和夹具验证见论文项目的 `仿真闭环/主动补偿验证/README.md`。
-
-D 工位的移动顺应也从上述入口装配。移动配方以同周期 PDO 姿态和对应的 Tracer 观测估计载荷，
-将沿柜门铰链径向的修正加入移动 MPC 的腕部参考。切换到固定底盘撤腕时结束该轮补偿。
-移动顺应配置启用 `support_posture` 后，Orin 使用 OCS2 桥的 `--gated` 协议，在同一参考中携带
-底盘目标和具名关节姿态代价。该选项要求 `mpc_nominal_base` 和 `tracer_waist_enabled`。
-
-#### Dexbot-2 Tracer 联动
-
-`tracer_enabled:=true` 时，`mpc` 选择随包安装的 `mpc_tracer.info`。Orin 把在线腕部轨迹和
-Tracer 里程计放在 `tracer_odom_frame`，默认 `odom`。在线轨迹的 `joint_names` 仍为 `[right_hand]`。
-配置 `mpc_reference_topic`，填写实测 `tracer_track_m` 和本轮 `tracer_wheel_cap_m_s`，
-核对 `tracer_cad_yaw_rad` 对应的 CAD 到驱动系转换。Bindu 从 `tracer_odom_topic` 读取位姿，
-用 `tracer_can_interface` 被动读取 `0x221` 运动反馈，向 `tracer_command_topic` 发布 `Twist`。
-默认话题为 `/odom` 和 `/cmd_vel`，CAN 接口默认 `can0`。
-
-`mpc_nominal_base:=true` 时，移动参考使用 `joint_names=[right_hand, base_link]`，第二项为
-`tracer_base_frame`。每点第二个变换填写 `tracer_odom_frame` 下的平面底盘位姿，第二个速度填写
-车体系 `linear.x` 与 `angular.z`。第一项继续表示腕部。两项共享轨迹源时间和有效期限。
-使用论文项目 `仿真闭环/自主全流程/ocs2_bridge.cpp` 构建支持在线 `--base-reference` 的桥接器。
-Orin 把腕部、底盘位姿和速度参考一起交给 OCS2，实际速度由求解器产生，并受同一轮速限制。
-
-需要收紧移动 MPC 末段保持的跟随余量时，可配置 `mpc_terminal_hold_deg:=[88.0,0.25]`。
-两个值分别是相对 MPC 接管腕姿的最小转角、臂目标相对 RT 参考允许的角度差。
-只有该求解请求的整段腕部和底盘位姿静止、底盘速度为零且腕部达到转角条件时才采用此上限。
-默认 `[0.0,0.0]` 沿用 2°。固定 MPC、腰腿、遥操作和实测跟随保护沿用各自的控制规则。
-`~/state` 中的 `mpc_terminal_arm_lead_rad` 记录已应用参考的末段上限，未采用末段上限时为空。
-
-只有移动 MPC 会话持有底盘发布端点。正常换源时先发零速，随后等待 S600 位置保持回执与 Tracer
-新 CAN 速度样本的停稳窗口，再开启新源。状态字段 `base_phase` 表示底盘停止确认。
-丢失有效 CAN 反馈时发零速并撤掉底盘发布端点，同时停止上身指令。
-上身仍使用原 `RobotCommand`。默认移动配方保持实测腰颈构型。配置 `tracer_waist_enabled:=true`
-选择 `mpc_tracer_waist.info`，开放 `datui_joint` 和 `qugan_joint`。S600 关节桥 `7851797`
-在原 RT 快照中增加 `body_reference`，供 Orin 从 RT 实际位置参考建立腰腿停点。
-被动小腿只参与模型，耦合关系沿用 `xiaotui_joint = -0.5 * datui_joint`，
-现场需核对关系、零位和两路 TiHu 的跟随方向。
-换回遥操作时采用该轮已确认的腰腿保持点，颈部继续保持。固定底盘估计器配置仍用于固定底盘顺应。
-
-移动配方也提供 `~/mpc_fixed`。它使用 `mpc_fixed_task` 对应的固定底盘双臂任务，腕部参考从
-`mpc/fixed_reference` 接入，坐标系为 `dipan_link`。Orin 等待上身保持和 Tracer 停车，再从实测腕姿
-开始新会话。腰颈保持，底盘命令端点关闭。固定段监测 Tracer 的新鲜静止反馈。出现运动或反馈中断时
-结束该段并释放 S600 指令流。`mpc/reference` 继续供移动 MPC 使用。
-
-D 工位可在右手回待机后选择 `mpc_fixed`，沿现场标定的手掌撤离轴提交腕部目标。任务在实测腕姿上
-确认撤离量。116 用实际 OCS2 和软件夹具验证了该顺序，证据见 `116:/tmp/dexbot2-orin-sim.MjSRAg/fixed-withdrawal.YKNJjH/tracer-graph.log`。
-
-设置正值 `retreat_distance_m` 后可使用 `~/base_retreat`。同时配置 `retreat_timeout_s`、
-`retreat_clearance_m` 和 `retreat_axis_in_wrist`。Orin 记录右手到位并回待机时的实测腕姿。
-从 `mpc_fixed` 进入退让前，实测轴向位移须达到配置距离并持续 100 ms。退让时上身继续通过同一个
-`RobotCommand` 发布者保持，只有 Tracer 消费速度参考。
-
-任务在 `base/retreat_velocity` 发送 `bindu_interfaces/msg/MotionCommand`，填写 schema 1、
-`runtime_mode="real"`、`mode="base_velocity"`、`resource_group="base"`、`~/state.retreat.epoch`，
-并保留源 `stamp`。每段满足 `0 < duration < valid_for <= 10` 秒，速度分量为非正 `linear.x` 和
-`angular.z`，由 Tracer 配方检查轮速。段在 `stamp + duration` 停止生效。距离按退让起始朝向投影。
-达到距离、速度段到期或退让总时限到达时，Orin 请求停车。完成条件为 `retreat.outcome="distance_reached"`
-并且 `base_phase="stopped"`。`retreat.distance_m` 是发起停车时的里程计进度。
-
-D 工位策略从 `base/retreat_horizon` 提交完整的剩余速度段。消息类型为
-`trajectory_msgs/msg/MultiDOFJointTrajectory`，`header.frame_id` 和唯一的 `joint_names` 项都填写
-`tracer_base_frame`，每点填一个车体系平面速度。每个速度保持到下一点，最后一点定义到期时刻。
-消息沿用图像源时间戳，必须晚于本次退让选择时间。Orin 按该时间采样和停止。
-启用 `mpc_nominal_base` 时，`~/state.base_observation` 提供已按时效接纳的里程计位姿、
-原始 CAN 速度和两者的时间，供上层策略构造观测。
-
-松灵 Humble 源码在收到 Twist 时写一帧命令，并以当前 ROS 时间发布来自 SDK 的缓存里程计。
-CAN 接收端超时由底盘固件处理。厂商手册给出 500 ms，现场要核对在用 SDK、固件和断流后的实际行为。
-[厂商驱动](https://github.com/agilexrobotics/tracer_ros2/blob/humble/tracer_base/include/tracer_base/tracer_messenger.hpp)
-· [Tracer 2.0 手册](https://static.generation-robots.com/media/user-manual-tracer-2-0-agilex-robotics.pdf)
-
-116 用实际 OCS2、软件 S600 和模拟 CAN 运动帧验证联动、切换与断流。断流算例继续发布 ROS 里程计，
-底盘结果为 `unconfirmed`。Humble x86 容器确认安装了所需 Python 模块和 MPC 任务。
-记录位于 `116:/tmp/dexbot2-orin-sim.MjSRAg/tracer.dBtlVp/`。
-
-启用腰腿后，116 的同一类回归确认两个腰腿轴随 MPC 移动，随后从 RT 的停点换回遥操作，关节命令仍为 48 路。
-另用上一版关节桥复测固定底盘路径，并在 Humble x86 构建当前关节桥和安装腰腿任务。
-记录位于 `116:/tmp/dexbot2-orin-sim.MjSRAg/waist.ESbuDW/`。
 
 ### 8.3.1 按需装配与现场转接
 
