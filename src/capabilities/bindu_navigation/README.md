@@ -165,7 +165,7 @@ python3 -m tests integration navigation \
   --output "artifacts/navigation-check-$(date +%Y%m%d-%H%M%S)"
 ```
 
-验证器自行启动并收尾模拟节点和导航协议替身，不使用真实底盘或实际 Nav2 规划。实际 Nav2／Isaac 运行需额外安装导航与仿真依赖，按 [房间导航步骤](#真实-nav2-与-isaac-房间导航) 启动；真实雷达和外参按 [Airy 接入](#二代轮式-airy-导航传感器预适配) 配置。
+验证器自行启动并收尾模拟节点和导航协议替身，不使用真实底盘或实际 Nav2 规划。实际 Nav2／Isaac 运行需额外安装导航与仿真依赖，按 [房间导航步骤](#真实-nav2-与-isaac-房间导航) 启动；真实雷达和外参按 [Airy 接入](#点云转二维扫描) 配置。
 
 ## 职责与边界
 
@@ -190,7 +190,7 @@ ROS 会话入口：[runtime/nav2_session.py](../../integration/bindu_runtime/bin
 
 - 单元检查：[导航](../../../tests/unit/test_navigation.py)、[Airy 扫描](../../../tests/unit/test_airy_scan.py)。
 - 集成检查：[导航协议](../../../tests/integration/validate_navigation.py)、[Nav2 身份](../../../tests/integration/validate_nav2_identity.py)、[Nav2 物理场景](../../../tests/physics/validate_nav2_physics.py)。各入口需要相应 ROS／仿真环境。
-- 配置和运行：[导航适配验证入口](#导航适配验证入口)、[真实 Nav2 与 Isaac 房间导航](#真实-nav2-与-isaac-房间导航)、[Airy 预适配](#二代轮式-airy-导航传感器预适配)。
+- 配置和运行：[导航适配验证入口](#导航适配验证入口)、[真实 Nav2 与 Isaac 房间导航](#真实-nav2-与-isaac-房间导航)、[Airy 预适配](#点云转二维扫描)。
 
 ## 关联模块
 

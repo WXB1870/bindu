@@ -8,9 +8,10 @@ Device adapters only accept references.
 from collections import OrderedDict, deque
 import math
 import time
+from typing import NamedTuple
 import uuid
-from bindu_contracts.contracts import Event
-from bindu_contracts.ports import ExecutionIO
+from bindu_contracts.contracts import Event, Motion
+from bindu_contracts.ports import ExecutionIO, WholeBodyIO
 from bindu_contracts.runtime_mode import resolve_mode, command_mode, SIMULATION
 from .interpolation import State, Timeline, fit_online, fit_target, fit_timed, fit_stop, join, trim_before
 
@@ -74,14 +75,7 @@ class Executor:
                     and self.active.base_velocity is not None):
                 self.halt(now, 'COMMAND_ID_PAYLOAD_MISMATCH', revoke=True, emergency=True)
             raise Rejected('COMMAND_ID_PAYLOAD_MISMATCH')
-        if isinstance(receipt, str):
-            raise Rejected(receipt)
         return receipt
-
-    def reject_submission(self, motion, code):
-        key = self.command_key(motion)
-        original, _, event = self._commands[key]
-        self._commands[key] = original, code, event
 
     def emit(self, now, motion, state, code):
         event = Event(now, motion.task_id if motion else '', motion.command_id if motion else '',
@@ -561,10 +555,23 @@ class Executor:
                 abs(velocity) <= tolerance)
 
 
+class StreamingState(NamedTuple):
+    active: Motion | None
+    groups: tuple[str, ...]
+    expires: float
+    applied: Motion | None
+
+
 class StreamingExecutor(Executor):
     """Send each accepted online reference once to a device that owns its tracking loop."""
     direct_stream = True
+    io: WholeBodyIO
     applied = None
+
+    @property
+    def stream_state(self) -> StreamingState:
+        """Read the active motion, lease scope and last written motion together."""
+        return StreamingState(self.active, self.groups, self.expires, self.applied)
 
     def _submit(self, motion, now):
         if self.active is not None and now >= self.active.stamp + self.active.valid_for:
