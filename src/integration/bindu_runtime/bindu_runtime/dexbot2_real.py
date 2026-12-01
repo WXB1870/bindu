@@ -1,6 +1,9 @@
 """Orin entry point for the existing S600 ROS 2 joint bridge."""
+from contextlib import ExitStack
+from errno import EADDRINUSE
 import math
 import os
+import socket
 import time
 
 from rcl_interfaces.msg import ParameterDescriptor
@@ -21,6 +24,7 @@ from .dexbot2_tracer import Dexbot2Tracer
 class Dexbot2Real(Dexbot2Node):
     def __init__(self, compliance_factory=None, *, tracer_factory=Dexbot2Tracer):
         super().__init__('real', publish_mobile=self._publish_mobile, limit_mpc_position=self._limit_mpc_position)
+        self._command_claim = None
         readonly = ParameterDescriptor(read_only=True)
         self.enabled = self.declare_parameter('command_enabled', False, descriptor=readonly).value
         gains = self.declare_parameter('arm_kp_raw', [0], descriptor=readonly).value
@@ -190,9 +194,19 @@ class Dexbot2Real(Dexbot2Node):
                         (status_sources[0].node_name, status_sources[0].node_namespace) for n in receivers) != 1):
                 endpoints = [(n.node_name, n.node_namespace) for n in status_sources + receivers]
                 raise ValueError('DEXBOT2_EXPECTED_S600_BRIDGE:' + repr(endpoints))
-            self.real_session.prepare(sample, mono)
-            self._open_publisher()
+            # DDS discovery can lag behind concurrent prepare requests on this Orin.
+            with ExitStack() as pending:
+                claim = pending.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM))
+                claim.bind(f'\0bindu.dexbot2.command.{self.context.get_domain_id()}')
+                self.real_session.prepare(sample, mono)
+                self._open_publisher()
+                pending.pop_all()
+            self._command_claim = claim
             self.reason = 'WAITING_FOR_S600_LOCAL_ARM'
+        except OSError as exc:
+            reply.success = False
+            reply.message = 'DEXBOT2_EXISTING_COMMAND_PUBLISHER' if exc.errno == EADDRINUSE else str(exc)
+            return reply
         except (RuntimeError, ValueError) as exc:
             reply.success, reply.message = False, str(exc)
             return reply
@@ -264,6 +278,9 @@ class Dexbot2Real(Dexbot2Node):
 
     def _drop_publisher(self):
         super()._drop_publisher()
+        if self._command_claim is not None:
+            self._command_claim.close()
+            self._command_claim = None
         self.real_session.interrupt_hand()
 
     def _publish_target(self, reference):
