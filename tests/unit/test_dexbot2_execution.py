@@ -7,6 +7,7 @@ import unittest
 from bindu_hardware.dexbot2 import Dexbot2Device, Dexbot2RtObserver
 from bindu_runtime.dexbot2_execution import Dexbot2Execution
 from bindu_runtime.dexbot2_real_session import Dexbot2RealSession
+from bindu_runtime.dexbot2_sources import Dexbot2Mpc, Dexbot2MpcReference
 from bindu_runtime.robot_setup import RobotSetup
 from tests.support.paths import ROOT
 
@@ -81,7 +82,8 @@ class Dexbot2ExecutionTests(unittest.TestCase):
         feedback = self.capture(1., .1)
         device = Dexbot2RealSession(self.robot.profile, self.device, [300.] * 14, None, None)
         rt = SimpleNamespace(reference=dict(feedback.positions), positions=dict(feedback.positions))
-        self.execution.limit_mpc_position = lambda name, position: device.limit_mpc_position(name, position, rt)
+        self.execution.limit_mpc_position = lambda name, position, lead: device.limit_mpc_position(
+            name, position, rt, lead)
         mpc = self.execution.begin('mpc', rt.reference, 1., 10.)
         joint = 'left_joint1'
         speeds = dict.fromkeys(self.execution.arm_names, 0.)
@@ -102,6 +104,58 @@ class Dexbot2ExecutionTests(unittest.TestCase):
         speeds[joint] = -.2
         self.assertTrue(self.execution.submit_mpc(mpc, speeds, 1.52, 1.62, 1.52, 10.52))
         self.assertAlmostEqual(self.sent[-1][0], held - .004)
+
+    def test_mpc_uses_the_terminal_lead_of_the_reference_it_solved(self):
+        feedback = self.capture(1., .1)
+        device = Dexbot2RealSession(self.robot.profile, self.device, [300.] * 14, None, None)
+        rt = SimpleNamespace(reference=feedback.positions)
+        self.execution.limit_mpc_position = lambda name, position, lead: device.limit_mpc_position(
+            name, position, rt, lead)
+        self.execution.publish_mobile = lambda target, _: self.sent.append(self.device.encode(target))
+        self.execution.begin('mpc', rt.reference, 1., 10.)
+
+        zero = (0., 0., 0., 1.)
+        end = (0., 0., math.sqrt(.5), math.sqrt(.5))
+        parked = (0.,) * 5
+        turn_min, arm_lead = map(math.radians, (88., .25))
+        hold = Dexbot2MpcReference(1.01, ((.1, 0., 0., 0., *end), (.3, 0., 0., 0., *end)),
+                                   (parked, parked))
+        travelling = Dexbot2MpcReference(1.075, hold.points,
+                                         ((0., 0., 0., .05, 0.),) * 2)
+        self.assertEqual(hold.terminal_arm_lead(zero, turn_min, arm_lead), arm_lead)
+        self.assertIsNone(hold.terminal_arm_lead(end, turn_min, arm_lead))
+        self.assertIsNone(travelling.terminal_arm_lead(zero, turn_min, arm_lead))
+        moving_wrist = Dexbot2MpcReference(1.11, (hold.points[0], (.3, .001, 0., 0., *end)), (parked, parked))
+        self.assertIsNone(moving_wrist.terminal_arm_lead(zero, turn_min, arm_lead))
+
+        source = Dexbot2Mpc.__new__(Dexbot2Mpc)
+        source.anchor = (0., 0., 0., *zero, *parked)
+        source.terminal_hold = turn_min, arm_lead
+        source.tracer = SimpleNamespace(latest=lambda now: SimpleNamespace(
+            pose=(0., 0., 0.), stamp=now, can_stamp=now))
+        source.names = source.command_joints = self.execution.arm_names
+        source.solve_joints = set(source.names)
+        source.compliance = source.gated_motion = source.pending = source.first_reference = None
+        source.applied_reference = source.applied_arm_lead = None
+        source.context, source.last_requested, source.unsent = {}, 0., b''
+        source._write_request = lambda now: setattr(source, 'unsent', b'')
+        source._read = lambda: ['input', *(['0'] * 11), '1', *(['0'] * (len(source.names) - 1))]
+        source.reference = lambda: hold
+        sample = SimpleNamespace(positions=feedback.positions, stamp=1.06)
+        source.tick(self.execution, sample, 1.07, 10.07)
+        source.reference = lambda: travelling
+        source.tick(self.execution, sample, 1.08, 10.08)
+        self.assertAlmostEqual(self.sent[-1][0], .1 + arm_lead)
+        self.assertEqual(source.applied_reference, (1.01, 1.08))
+        self.assertEqual(source.applied_arm_lead, arm_lead)
+
+        sample.stamp = 1.12
+        source.tick(self.execution, sample, 1.13, 10.13)
+        source.reference = lambda: hold
+        source.tick(self.execution, sample, 1.14, 10.14)
+        self.assertGreater(self.sent[-1][0], .1 + arm_lead)
+        self.assertEqual(source.applied_reference, (1.075, 1.14))
+        self.assertIsNone(source.applied_arm_lead)
 
     def test_rt_acknowledges_previous_write_with_newer_sample_pending(self):
         observer = Dexbot2RtObserver(self.device)

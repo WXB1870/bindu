@@ -60,7 +60,8 @@ class Dexbot2Execution:
         self._submit(reference, observed, monotonic_now)
         return True
 
-    def submit_mpc(self, session, velocities, observed, valid_until, now, monotonic_now, *, base_velocity=None):
+    def submit_mpc(self, session, velocities, observed, valid_until, now, monotonic_now, *, base_velocity=None,
+                   arm_lead=None):
         if not self._current(session, 'mpc', observed, valid_until, now, monotonic_now):
             return False
         dt = observed - self.last_observed
@@ -74,7 +75,7 @@ class Dexbot2Execution:
             low, high = self.profile.limits[name]
             position = self.reference[name] + min(speed, max(-speed, velocity)) * dt
             if self.limit_mpc_position is not None:
-                position = self.limit_mpc_position(name, position)
+                position = self.limit_mpc_position(name, position, arm_lead)
             reference[name] = min(high, max(low, position))
         self._submit(reference, observed, monotonic_now, base_velocity)
         return True

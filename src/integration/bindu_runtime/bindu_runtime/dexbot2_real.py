@@ -37,6 +37,13 @@ class Dexbot2Real(Dexbot2Node):
             raise ValueError('DEXBOT2_WAIST_MPC_REQUIRES_TRACER')
         if self.nominal_base and not mobile:
             raise ValueError('DEXBOT2_NOMINAL_BASE_REQUIRES_TRACER')
+        hold = tuple(map(math.radians, self.declare_parameter(
+            'mpc_terminal_hold_deg', [0., 0.], descriptor=readonly).value))
+        if hold != (0., 0.) and (not self.nominal_base or len(hold) != 2 or
+                                  not (0. < hold[0] <= math.pi and
+                                       0. < hold[1] <= Dexbot2RealSession.MPC_ARM_LEAD)):
+            raise ValueError('DEXBOT2_MPC_TERMINAL_HOLD')
+        self.terminal_hold = hold if any(hold) else None
         task_file = 'mpc_tracer_waist.info' if self.waist_enabled else (
             'mpc_tracer.info' if mobile else 'mpc_fixed_base_sim.info')
         task = str(self.robot.path.parent / task_file)
@@ -262,8 +269,8 @@ class Dexbot2Real(Dexbot2Node):
     def _publish_target(self, reference):
         self.real_session.publish_target(reference, self.observer.sample)
 
-    def _limit_mpc_position(self, name, position):
-        return self.real_session.limit_mpc_position(name, position, self.observer.sample)
+    def _limit_mpc_position(self, name, position, arm_lead):
+        return self.real_session.limit_mpc_position(name, position, self.observer.sample, arm_lead)
 
     def _publish_mobile(self, reference, velocity):
         msg = self.base.command(velocity)
@@ -337,7 +344,8 @@ class Dexbot2Real(Dexbot2Node):
             self.ocs2_bridge, self._task(self.requested), self.robot, feedback.positions, self.displacement,
             reference=reference, compliance=self.compliance if self.requested == 'mpc' else None,
             tracer=tracer, base=base,
-            waist=self.waist_enabled and tracer is not None, nominal_base=self.nominal_base and tracer is not None)
+            waist=self.waist_enabled and tracer is not None, nominal_base=self.nominal_base and tracer is not None,
+            terminal_hold=self.terminal_hold if tracer is not None else None)
 
     def _end_retreat(self, outcome):
         self._request_source('cancel')
@@ -419,7 +427,8 @@ class Dexbot2Real(Dexbot2Node):
                                         rt_ack=ack)
         if self.reference_topic and self.requested in ('mpc', 'mpc_fixed'):
             report.update(mpc_selected_at=self.mpc_selected_at,
-                          mpc_applied_reference=self.mpc.applied_reference if self.mpc is not None else None)
+                          mpc_applied_reference=self.mpc.applied_reference if self.mpc is not None else None,
+                          mpc_terminal_arm_lead_rad=self.mpc.applied_arm_lead if self.mpc is not None else None)
         if self.retreat is not None:
             report['retreat'] = dict(clearance_m=self.retreat.clearance, clear=self.retreat_clear,
                                      distance_m=self.retreat.distance, outcome=self.retreat.outcome,

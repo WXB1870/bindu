@@ -9,6 +9,7 @@ class Dexbot2RealSession:
     ALL_CSP = (1 << 14) - 1
     REST_NS = 200_000_000
     MAX_ARM_LEAD, MAX_BODY_DRIFT = map(math.radians, (3., 1.))
+    MPC_ARM_LEAD = MAX_ARM_LEAD - math.radians(1.)
     HAND_LOW = (0., 0., math.radians(-15.))
     HAND_HIGH = tuple(map(math.radians, (60., 75., 15.)))
     HAND_DONE = 4
@@ -162,11 +163,11 @@ class Dexbot2RealSession:
             if abs(position - sample.positions[name]) > limit:
                 raise ValueError(code)
 
-    def limit_mpc_position(self, name, position, sample):
+    def limit_mpc_position(self, name, position, sample, arm_lead=None):
         if name in self.device.arm_names:
             # Leave 1° of the tracking budget for drive lag. The tracking
             # guard still compares the sent target against the measured arm.
-            lead = self.MAX_ARM_LEAD - math.radians(1.)
+            lead = self.MPC_ARM_LEAD if arm_lead is None else min(arm_lead, self.MPC_ARM_LEAD)
             current = sample.reference[name]
             return min(current + lead, max(current - lead, position))
         return position

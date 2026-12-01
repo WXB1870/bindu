@@ -170,6 +170,22 @@ class Dexbot2MpcReference:
     def expires(self):
         return self.stamp + self.points[-1][0]
 
+    def terminal_arm_lead(self, anchor, turn_min, arm_lead):
+        if (not self.planar or self.planar[0][3:] != (0., 0.) or
+                any(row != self.planar[0] for row in self.planar[1:])):
+            return None
+        xyz, quat = self.points[0][1:4], self.points[0][4:]
+        same_rotation = (quat, tuple(-v for v in quat))
+        if any(row[1:4] != xyz or row[4:] not in same_rotation for row in self.points[1:]):
+            return None
+        x, y, z, w = quat
+        ax, ay, az, aw = anchor
+        # Z twist of the target relative to the wrist at MPC takeover.
+        rel_z = aw*z - az*w - ay*x + ax*y
+        rel_w = aw*w + ax*x + ay*y + az*z
+        turn = math.remainder(2. * math.atan2(rel_z, rel_w), math.tau)
+        return arm_lead if abs(turn) >= turn_min else None
+
     @classmethod
     def from_trajectory(cls, stamp, msg, reference_frame, *, planar_frame=None):
         names = (RIGHT_WRIST_FRAME,) if planar_frame is None else (RIGHT_WRIST_FRAME, planar_frame)
@@ -234,7 +250,8 @@ class Dexbot2Mpc:
     """One outstanding OCS2 solve using measured q and a Cartesian horizon."""
 
     def __init__(self, command, command_joints, model_joints, *, context=None, reference=None, anchor=None,
-                 compliance=None, tracer=None, coupled_calf=False, nominal_base=False, gated_motion=None):
+                 compliance=None, tracer=None, coupled_calf=False, nominal_base=False, gated_motion=None,
+                 terminal_hold=None):
         self.tracer = tracer
         mode = 'fixed-arm' if tracer is None else 'diffdrive'
         if len(command) != 8 or command[5] != mode:
@@ -243,8 +260,10 @@ class Dexbot2Mpc:
         self.compliance = compliance
         self.gated_motion = gated_motion
         self.anchor = anchor
+        self.terminal_hold = terminal_hold
         self.first_reference = None
         self.applied_reference = None
+        self.applied_arm_lead = None
         self.command_joints = tuple(command_joints)
         self.solve_joints = frozenset(command_joints) | ({'xiaotui_joint'} if coupled_calf else set())
         self.model_joints = frozenset(model_joints)
@@ -268,7 +287,7 @@ class Dexbot2Mpc:
 
     @classmethod
     def from_measured(cls, bridge, task, robot, measured, displacement, *, reference=None, compliance=None,
-                      tracer=None, base=None, waist=False, nominal_base=False):
+                      tracer=None, base=None, waist=False, nominal_base=False, terminal_hold=None):
         import numpy as np
         import pinocchio as pin
 
@@ -329,7 +348,8 @@ class Dexbot2Mpc:
                     str(path/'reference.txt'), mode, str(track), str(speed)]
             source = cls(args, joints, joints + passive, context=context, reference=reference,
                          anchor=(*pose.translation, *quaternion, *planar_anchor), compliance=compliance,
-                         tracer=tracer, coupled_calf=waist, nominal_base=nominal_base, gated_motion=gated_motion)
+                         tracer=tracer, coupled_calf=waist, nominal_base=nominal_base, gated_motion=gated_motion,
+                         terminal_hold=terminal_hold)
         except BaseException:
             directory.cleanup()
             raise
@@ -399,13 +419,15 @@ class Dexbot2Mpc:
                 raise ValueError('DEXBOT2_MPC_NONFINITE')
             if any(abs(speeds[name]) > 1e-8 for name in set(speeds) - self.solve_joints):
                 raise ValueError('DEXBOT2_MPC_BODY_MOVEMENT')
-            observed, deadline, ref_stamp = self.pending
+            observed, deadline, ref_stamp, arm_lead = self.pending
             self.pending = None
             accepted = execution.submit_mpc(execution.session, {name: speeds[name] for name in self.command_joints},
-                                            observed, deadline, now, monotonic_now, base_velocity=velocity)
+                                            observed, deadline, now, monotonic_now, base_velocity=velocity,
+                                            arm_lead=arm_lead)
             if accepted and ref_stamp is not None and (self.applied_reference is None or
                                                         self.applied_reference[0] != ref_stamp):
                 self.applied_reference = ref_stamp, now
+                self.applied_arm_lead = arm_lead
 
         if feedback.stamp > max(execution.started_at, self.last_requested):
             tolerance = execution.profile.feedback_tolerances['joint_position']
@@ -436,7 +458,9 @@ class Dexbot2Mpc:
                 values.extend((len(rows), *(value for row in rows for value in row)))
                 deadline = min(deadline, reference.expires)
             self.unsent = (' '.join(map(str, values)) + '\n').encode()
-            self.pending = feedback.stamp, deadline, reference.stamp if reference is not None else None
+            arm_lead = (reference.terminal_arm_lead(self.anchor[3:7], *self.terminal_hold)
+                        if reference is not None and self.terminal_hold is not None else None)
+            self.pending = feedback.stamp, deadline, reference.stamp if reference is not None else None, arm_lead
             self.last_requested = feedback.stamp
             self._write_request(now)
 
