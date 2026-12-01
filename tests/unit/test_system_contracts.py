@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from bindu_contracts.profile import Profile
 from bindu_contracts.contracts import Motion, Observation
 from bindu_hardware.drivers.simulated_joints import SimJointDriver, SynchronizedJointProgress
@@ -14,6 +14,7 @@ from bindu_hardware.drivers.simulated_base import SimBaseDriver
 from bindu_hardware.robot_io.system import RobotIO
 from bindu_tasks.scene import Scene
 from bindu_execution.executor import Executor, Rejected
+from bindu_execution.delegated_position import DelegatedPositionExecutor, PreparedReplay
 from bindu_recording.recorder import AsyncRecorder
 
 
@@ -130,6 +131,47 @@ class Contracts(ExecutionFixture):
             with self.subTest(changes=changes), self.assertRaises(Rejected):
                 self.e.submit(replace(self.m,**changes),10.)
 
+    def test_idempotent_retry_has_no_motion_or_time_side_effects(self):
+        motion = replace(self.m, mode='joint_target', positions=(.3,.3), points=(), offsets=(), valid_for=.2)
+        receipt = self.e.submit(motion, 10.)
+        before = self.e.expires, self.e.last_stamp, self.e.revision, self.e.last_tick, len(self.e.events)
+        self.assertEqual(self.e.submit(replace(motion), 10.15), receipt)
+        self.assertEqual((self.e.expires, self.e.last_stamp, self.e.revision, self.e.last_tick, len(self.e.events)), before)
+        for i in range(1, 50):
+            self.e.tick(10+i/100)
+        self.assertEqual(self.e.results[motion.command_id].code, 'COMMAND_TIMEOUT')
+        self.assertEqual(self.e.submit(motion, 11.), receipt)
+        with self.assertRaisesRegex(Rejected, 'COMMAND_ID_PAYLOAD_MISMATCH'):
+            self.e.submit(replace(motion, valid_for=.4), 11.)
+
+    def test_delegated_prepare_and_heartbeat_keep_the_original_receipt(self):
+        io = self.io
+        io.supports_prepared_replay, io.writable_groups, io.coupled_group_sets = True, {'arm'}, ()
+        io.replay_timing = {'command_ttl_s': .3, 'start_lead_s': .02}
+        io.prepare_replay = Mock()
+        io.validate_motion = Mock()
+        engine = DelegatedPositionExecutor(self.p, io)
+        motion = replace(self.m, mode='prepared_entry', lease_id='', epoch=0, group='', schema_version=2,
+                         resource_groups=('arm',), positions=(), observation_id='', expected_revision=engine.revision)
+        prepared = PreparedReplay(0., (), '', 0, False, motion)
+        receipt = engine.prepare_replay(motion, 10., prepared=prepared)
+        self.assertEqual(engine.submit(motion, 11.), receipt)
+        io.prepare_replay.assert_called_once()
+
+        engine.lease_id, engine.epoch, engine.expires, engine.groups = 'owner', 2, 12., ('arm',)
+        engine.replay = replace(engine.replay, lease_id=engine.lease_id, epoch=engine.epoch)
+        heartbeat = replace(motion, mode='trajectory_heartbeat', lease_id='owner', epoch=2,
+                            command_id='new-heartbeat', observation_id=motion.command_id,
+                            offsets=(), points=(), expected_revision=engine.revision, valid_for=.2)
+        receipt = engine.submit(heartbeat, 10.01)
+        source = io.source_motion
+        self.assertEqual(engine.submit(replace(heartbeat), 10.5), receipt)
+        self.assertIs(io.source_motion, source)
+        self.assertEqual(engine.expires, 12.)
+        with self.assertRaisesRegex(Rejected, 'COMMAND_ID_PAYLOAD_MISMATCH'):
+            engine.submit(replace(heartbeat, stamp=10.02), 10.02)
+        self.assertEqual(io.validate_motion.call_count, 2)
+
     def test_online_expiry(self):
         m=replace(self.m,mode='joint_target',positions=(.3,.3),points=(),offsets=(),valid_for=.2)
         self.e.submit(m,10.)
@@ -150,10 +192,12 @@ class Contracts(ExecutionFixture):
         self.assertLess(self.drivers['arm'].target['a'],.3)
 
     def test_replacement(self):
-        self.e.submit(self.m,10.)
-        self.e.submit(replace(self.m,command_id='cmd2'),10.)
+        receipt = self.e.submit(self.m,10.)
+        replacement = replace(self.m,command_id='cmd2')
+        self.e.submit(replacement,10.)
         self.assertEqual(self.e.results['cmd'].state,'SUPERSEDED')
-        with self.assertRaisesRegex(Rejected,'DUPLICATE'): self.e.submit(self.m,10.)
+        self.assertEqual(self.e.submit(self.m,10.), receipt)
+        self.assertIs(self.e.active, replacement)
 
     def test_online_continuation_does_not_stop_devices(self):
         target = replace(self.m, mode='joint_target', positions=(.3,.3), points=(), offsets=())

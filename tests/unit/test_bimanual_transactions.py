@@ -5,6 +5,7 @@ are replaced by in-memory transport. This does not validate QP math, DDS or a
 physical device. No ROS module is imported or publisher constructed.
 """
 import ast
+from copy import copy
 import asyncio
 from dataclasses import replace
 import json
@@ -63,12 +64,13 @@ class Rig:
         self.engine = Executor(self.profile,self.io,steady=lambda:self.steady)
         # Use the actual service handlers as well as the actual executor.
         source=Path(__file__).resolve().parents[2]/'src/integration/bindu_runtime/bindu_runtime/execution_node.py'
-        definition=next(n for n in ast.parse(source.read_text()).body
-                        if isinstance(n,ast.ClassDef) and n.name=='ExecutionNode')
+        tree = ast.parse(source.read_text())
+        decoder = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'decode_motion')
+        definition=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='ExecutionNode')
         handlers=[n for n in definition.body if getattr(n,'name','') in ('lease','control','decode_motion','accept','submit')]
         service_namespace=dict(time=S(monotonic=lambda:self.steady,thread_time=lambda:0.),Motion=Motion,Rejected=Rejected,command_mode=command_mode,
-                               seconds=lambda x:x,stamp=lambda x:x)
-        module=ast.Module(body=[ast.ClassDef(name='Services',bases=[],keywords=[],
+                               seconds=lambda x:x,stamp=lambda x:x,copy=copy)
+        module=ast.Module(body=[decoder, ast.ClassDef(name='Services',bases=[],keywords=[],
                          body=handlers,decorator_list=[])],type_ignores=[])
         exec(compile(ast.fix_missing_locations(module),str(source),'exec'),service_namespace)
         self.services=services=service_namespace['Services']()
@@ -289,6 +291,52 @@ class Rig:
 
 
 class BimanualTransactions(unittest.IsolatedAsyncioTestCase):
+
+    async def test_construction_failure_releases_busy_without_dispatch(self):
+        for field, value, code in (
+            ('vr_tool_mapping', 'invalid', 'VR_TOOL_MAPPING_CONFIG'),
+            ('max_integration_interval', 0., 'BIMANUAL_INTEGRATION_INTERVAL_CONFIG'),
+        ):
+            with self.subTest(field=field):
+                rig = Rig()
+                node = rig.node
+                original = node.cfg.copy()
+                node.cfg[field] = value
+                lease_client = node.lease_client.call_async
+                node.lease_client.call_async = Mock(wraps=lease_client)
+                result = await rig.run()
+                self.assertEqual(result.code, code)
+                self.assertFalse(node.busy)
+                self.assertEqual(node.phase, 'inactive')
+                self.assertFalse(node.stop_unconfirmed)
+                node.lease_client.call_async.assert_not_called()
+                node.cfg = original
+                self.assertTrue(node.start(rig.task_id, node.mode_state.mode, rig.duration))
+                self.assertTrue((await rig.run()).success)
+
+    def test_transport_retry_returns_the_original_receipt_once(self):
+        rig = Rig()
+        lease_id, epoch = rig.engine.acquire('client', list(rig.profile.groups), 2., rig.clock)
+        msg = rig.motion_command(
+            command_id='retry', lease_id=lease_id, epoch=epoch, profile_hash=rig.profile.digest,
+            task_id='client', observation_id='', mode='joint_target', resource_group='',
+            resource_groups=list(rig.profile.groups), stamp=10., valid_for=.1,
+            joint_names=['w','l','r'], positions=[.01,.01,.01], schema_version=2,
+            rigid_reference=False, runtime_mode='', expected_revision=rig.engine.revision,
+        )
+        request = S(command=msg)
+        first = rig.services.submit(request, S())
+        self.assertTrue(first.accepted)
+        engine = rig.engine
+        engine.halt(10., revoke=True)
+        rig.clock = 11.
+        retry = rig.services.submit(request, S())
+        self.assertEqual(vars(retry), vars(first))
+        self.assertEqual(msg.runtime_mode, '')
+        rig.services.accepted_pub.publish.assert_called_once()
+        msg.positions = [.02,.02,.02]
+        conflict = rig.services.submit(request, S())
+        self.assertEqual((conflict.accepted, conflict.code), (False, 'COMMAND_ID_PAYLOAD_MISMATCH'))
 
     async def test_routine_telemetry_is_sampled_without_reducing_accepted_targets(self):
         rig = Rig(control_step=.005, steady_step=.005)

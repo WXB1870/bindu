@@ -38,7 +38,7 @@ class Executor:
         self.last_stamp = 0.
         self.feedback = robot_io.last_feedback
         self.events = deque(maxlen=2048)
-        self.results = OrderedDict()
+        self._commands = OrderedDict()
         self.last_tick = None
         self.path = None
         self.reference = None
@@ -55,15 +55,44 @@ class Executor:
         self.base_reference = (0., 0.)
         self.base_zero_requested_at = None
 
+    @property
+    def results(self):
+        return {key[2]: event for key, (_, _, event) in self._commands.items()}
+
+    @staticmethod
+    def command_key(motion):
+        return motion.lease_id, motion.epoch, motion.command_id
+
+    def submission(self, motion):
+        entry = self._commands.get(self.command_key(motion))
+        if entry is None:
+            return None
+        original, receipt, _ = entry
+        if original != motion:
+            raise Rejected('COMMAND_ID_PAYLOAD_MISMATCH')
+        if isinstance(receipt, str):
+            raise Rejected(receipt)
+        return receipt
+
+    def reject_submission(self, motion, code):
+        key = self.command_key(motion)
+        original, _, event = self._commands[key]
+        self._commands[key] = original, code, event
+
     def emit(self, now, motion, state, code):
         event = Event(now, motion.task_id if motion else '', motion.command_id if motion else '',
                       state, code, motion.observation_id if motion else '')
         self.events.append(event)
         if motion:
-            self.results[motion.command_id] = event
-            self.results.move_to_end(motion.command_id)
-            while len(self.results) > 256:
-                self.results.popitem(last=False)
+            key = self.command_key(motion)
+            original, receipt, _ = self._commands.get(key, (motion, None, None))
+            if receipt is None and state in ('ACCEPTED', 'PREPARED'):
+                receipt = (self.revision, max(now, motion.stamp))
+            self._commands[key] = original, receipt, event
+            self._commands.move_to_end(key)
+            if len(self._commands) > 256:
+                self._commands.popitem(last=False)
+            return receipt
 
     def acquire(self, owner, groups, ttl, now, *, velocity_tolerances=None):
         self.tick(now)
@@ -238,8 +267,11 @@ class Executor:
         return join(self.path, suffix, switch) if self.path and switch > now else suffix
 
     def submit(self, m, now):
+        receipt = self.submission(m)
+        if receipt is not None:
+            return receipt
         try:
-            self._submit(m, now)
+            return self._submit(m, now)
         except Rejected as exc:
             if (self.active and self.active.base_velocity is not None and m.lease_id == self.lease_id
                     and m.epoch == self.epoch and str(exc) in ('JOINT_LIMIT', 'BASE_LIMIT',
@@ -267,8 +299,8 @@ class Executor:
             raise Rejected('RIGID_REFERENCE_SCOPE')
         if m.rigid_reference and not getattr(self.io, 'supports_rigid_reference', False):
             raise Rejected('RIGID_REFERENCE_UNSUPPORTED')
-        if not m.command_id or not m.task_id or m.command_id in self.results:
-            raise Rejected('DUPLICATE_OR_EMPTY_ID')
+        if not m.command_id or not m.task_id:
+            raise Rejected('EMPTY_COMMAND_OR_TASK_ID')
         if m.schema_version == 1:
             if m.resource_groups or m.group not in self.groups:
                 raise Rejected('RESOURCE_NOT_OWNED')
@@ -355,7 +387,7 @@ class Executor:
         elif self.direct_stream:
             self.reference = State.rest(m.positions)
         self.revision += 1
-        self.emit(now, m, 'ACCEPTED', 'OK')
+        return self.emit(now, m, 'ACCEPTED', 'OK')
 
     def check_base_limit(self, velocity):
         if len(velocity) != 2 or not all(math.isfinite(x) and abs(x) <= self.profile.base_speed(axis)
@@ -535,7 +567,7 @@ class StreamingExecutor(Executor):
                 (motion.base_velocity is None and 'base' in self.groups)):
             self.check_lease(motion.lease_id, motion.epoch, now)
             raise Rejected('STREAM_REQUIRES_CURRENT_TARGET')
-        super()._submit(motion, now)
+        return super()._submit(motion, now)
 
     def halt(self, now, code='CANCELED', revoke=False, emergency=False, effective_at=None):
         super().halt(now, code, revoke=True, emergency=True, effective_at=effective_at)

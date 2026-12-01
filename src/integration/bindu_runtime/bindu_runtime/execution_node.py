@@ -1,3 +1,4 @@
+from copy import copy
 import os
 import json
 import signal
@@ -107,14 +108,19 @@ class ExecutionNode(RuntimeNode):
         return decode_motion(msg)
 
     def accept(self, msg, *, prepared=None):
-        m = self.decode_motion(msg)
+        motion = self.decode_motion(msg)
+        receipt = self.engine.submission(motion)
+        if receipt is not None:
+            return receipt
         if prepared is None:
-            self.engine.submit(m, self.now())
+            receipt = self.engine.submit(motion, self.now())
         else:
-            self.engine.prepare_replay(m, self.now(), prepared=prepared)
-        msg.runtime_mode = self.runtime_mode
+            receipt = self.engine.prepare_replay(motion, self.now(), prepared=prepared)
+        if msg.runtime_mode != self.runtime_mode:
+            msg = copy(msg)
+            msg.runtime_mode = self.runtime_mode
         self.accepted_pub.publish(msg)
-        return max(m.stamp, self.engine.last_tick)
+        return receipt
 
     async def submit_service(self, request, reply):
         if (request.command.mode not in ('prepared_trajectory', 'prepared_entry',
@@ -128,6 +134,12 @@ class ExecutionNode(RuntimeNode):
         request_age_ms = (self.now()-seconds(m.stamp))*1000
         try:
             motion = self.decode_motion(m)
+            receipt = self.engine.submission(motion)
+            if receipt is not None:
+                reply.revision, switched = receipt
+                reply.switch_stamp = stamp(switched)
+                reply.accepted, reply.code = True, 'OK'
+                return reply
             decode_ms = (time.monotonic()-began)*1000
             self.get_logger().info('REPLAY_PREPARE_BEGIN:'+json.dumps(dict(
                 command_id=motion.command_id, points=len(motion.points),
@@ -154,7 +166,7 @@ class ExecutionNode(RuntimeNode):
             await_ms = (committing-waiting)*1000
             # accept/decode checks shutdown again; prepare_replay rechecks the
             # current revision, lease, source deadline and fresh held reference.
-            switched = self.accept(m, prepared=prepared)
+            reply.revision, switched = self.accept(m, prepared=prepared)
             commit_ms = (time.monotonic()-committing)*1000
             reply.switch_stamp = stamp(switched)
             reply.accepted, reply.code = True, 'OK'
@@ -169,7 +181,8 @@ class ExecutionNode(RuntimeNode):
             feedback_age_ms=(self.now()-self.engine.feedback.stamp)*1000))
         self.get_logger().info('REPLAY_PREPARE_DONE:'+detail)
         self.event('REPLAY_PREPARE_DONE', detail, m.task_id, m.command_id, m.observation_id)
-        reply.revision = self.engine.revision
+        if not reply.accepted:
+            reply.revision = self.engine.revision
         return reply
 
     def submit(self, request, reply):
@@ -178,14 +191,15 @@ class ExecutionNode(RuntimeNode):
         if traced:
             entered, cpu = time.monotonic(), time.thread_time()
         try:
-            switched = self.accept(request.command)
+            reply.revision, switched = self.accept(request.command)
             reply.switch_stamp = stamp(switched)
             reply.accepted, reply.code = True, 'OK'
         except (Rejected, ValueError) as exc:
             reply.accepted, reply.code = False, str(exc)
             m = request.command
             self.event('REJECTED', reply.code, m.task_id, m.command_id, m.observation_id)
-        reply.revision = self.engine.revision
+        if not reply.accepted:
+            reply.revision = self.engine.revision
         if traced:
             self.pending_submit_timing = (m.task_id, m.command_id, dict(
                 entered_monotonic=entered, returning_monotonic=time.monotonic(),

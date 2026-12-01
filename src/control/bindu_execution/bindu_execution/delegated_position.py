@@ -69,13 +69,17 @@ class DelegatedPositionExecutor(Executor):
 
     def prepare_replay(self, motion, now, *, prepared=None):
         """Certify the immutable payload before granting any control authority."""
+        receipt = self.submission(motion)
+        if receipt is not None:
+            return receipt
         from bindu_contracts.runtime_mode import command_mode
         command_mode(motion.runtime_mode, self.runtime_mode)
         self.tick(now)
         if self.stop_fault or self.io.stop_failures:
             raise Rejected('STOP_UNCONFIRMED')
-        if self.results and next(reversed(self.results.values())).state == 'FAILED':
-            raise Rejected('EXECUTION_FAILED:'+next(reversed(self.results.values())).code)
+        last = next(reversed(self._commands.values()), (None, None, None))[2]
+        if last is not None and last.state == 'FAILED':
+            raise Rejected('EXECUTION_FAILED:'+last.code)
         if self.lease_id or self.active or self.stopping:
             raise Rejected('BUSY')
         if motion.mode.endswith('_impedance') != (getattr(self.io, 'execution_mode', 'position') == 'impedance'):
@@ -107,7 +111,7 @@ class DelegatedPositionExecutor(Executor):
         self.io.prepare_replay(prepared)
         self.replay, self.replay_wait, self.replay_rest = prepared, None, None
         self.replay_result = None
-        self.emit(now, motion, 'PREPARED', 'REPLAY_PREPARED')
+        return self.emit(now, motion, 'PREPARED', 'REPLAY_PREPARED')
 
     def acquire_replay(self, owner, groups, now):
         prepared = self.replay
@@ -173,7 +177,7 @@ class DelegatedPositionExecutor(Executor):
                 result['error'] = code
             result['details'].extend(str(x) for x in self.io.stop_failures)
             super().emit(now, prepared.motion, 'REPLAY_RESULT', json.dumps(result, allow_nan=False))
-        super().emit(now, motion, state, code)
+        return super().emit(now, motion, state, code)
 
     def tick(self, now):
         super().tick(now)
@@ -233,10 +237,12 @@ class DelegatedPositionExecutor(Executor):
     def submit(self, motion, now):
         if motion.mode in ('prepared_trajectory', 'prepared_entry', 'prepared_trajectory_impedance', 'prepared_entry_impedance'):
             try:
-                self.prepare_replay(motion, now)
+                return self.prepare_replay(motion, now)
             except RuntimeError as exc:
                 raise Rejected(str(exc)) from exc
-            return
+        receipt = self.submission(motion)
+        if receipt is not None:
+            return receipt
         if motion.mode == 'trajectory_heartbeat':
             from bindu_contracts.runtime_mode import command_mode
             command_mode(motion.runtime_mode, self.runtime_mode)
@@ -254,8 +260,8 @@ class DelegatedPositionExecutor(Executor):
                 raise Rejected('PREPARED_TRAJECTORY_IDENTITY')
             if motion.positions or motion.rigid_reference or motion.duration or motion.velocity != (0., 0.):
                 raise Rejected('MIXED_COMMAND_PAYLOAD')
-            if not motion.command_id or motion.command_id in self.results:
-                raise Rejected('DUPLICATE_OR_EMPTY_ID')
+            if not motion.command_id:
+                raise Rejected('EMPTY_COMMAND_OR_TASK_ID')
             if motion.expected_revision and motion.expected_revision != self.revision:
                 raise Rejected('STALE_REVISION')
             if motion.stamp < self.last_stamp or motion.valid_for > self.io.replay_timing['command_ttl_s']:
@@ -278,8 +284,7 @@ class DelegatedPositionExecutor(Executor):
             self.started, self.last_stamp = motion.stamp, motion.stamp
             self.io.source_motion, self.io.prepared_replay = source, prepared
             self.revision += 1
-            self.emit(now, motion, 'ACCEPTED', 'OK')
-            return
+            return self.emit(now, motion, 'ACCEPTED', 'OK')
         if self.replay_result is not None and not self.replay_result['final']:
             raise Rejected('REPLAY_REQUIRES_HEARTBEAT')
         if motion.mode != 'joint_target':

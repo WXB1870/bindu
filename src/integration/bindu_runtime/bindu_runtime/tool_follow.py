@@ -27,25 +27,7 @@ WORKER_POLL_PERIOD = 0.005
 
 async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
     mode = self.mode_state
-    session_type = (
-        IndependentArmsSession
-        if mode.mode == "independent_arms"
-        else ToolPoseSession if self.input_source == "tool_pose" else BimanualSession
-    )
-    continuation = self.grasp_continuation
-    self.grasp_continuation = None
-    session = session_type(
-        self.cfg,
-        mode.generation,
-        seconds(mode.changed_at),
-        **({"continuation": continuation} if self.input_source == "vr" else {})
-    )
-    if self.input_source == "vr":
-        session.identity = "vr_follow_" + session.identity
-    reference = AcceptedReference(
-        self.cfg.get("max_integration_interval", 0.1),
-        max_sample_gap=self.cfg.get("integration_max_sample_gap"),
-    )
+    session = None
     result = SessionResult(simulated=self.simulation)
     lease = acquisition = pending = renewal = None
     accepted = 0
@@ -136,6 +118,25 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
         return reply.code
 
     try:
+        session_type = (
+            IndependentArmsSession
+            if mode.mode == "independent_arms"
+            else ToolPoseSession if self.input_source == "tool_pose" else BimanualSession
+        )
+        continuation = self.grasp_continuation
+        self.grasp_continuation = None
+        session = session_type(
+            self.cfg,
+            mode.generation,
+            seconds(mode.changed_at),
+            **({"continuation": continuation} if self.input_source == "vr" else {})
+        )
+        if self.input_source == "vr":
+            session.identity = "vr_follow_" + session.identity
+        reference = AcceptedReference(
+            self.cfg.get("max_integration_interval", 0.1),
+            max_sample_gap=self.cfg.get("integration_max_sample_gap"),
+        )
         if getattr(self, "stop_unconfirmed", False):
             raise RuntimeError("BIMANUAL_EXECUTION_STOP_UNCONFIRMED")
         if not self.state or self.state.instance_id != self.execution_instance_id:
@@ -167,16 +168,13 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                 waiting = True
                 await self.pause()
             waiting_epoch = None
-        # Even a transport exception may follow request dispatch.
-        stopped = False
+        request = Lease.Request(operation="acquire", owner=session.identity, resources=list(self.groups))
         acquisition_epoch = self.state.lease_epoch
         startup_requested = self.now()
+        # From dispatch onward even a transport exception can leave ownership unknown.
+        stopped = False
         self.unresolved_acquisition = (None, self.execution_instance_id, startup_requested)
-        acquisition = self.lease_client.call_async(
-            Lease.Request(
-                operation="acquire", owner=session.identity, resources=list(self.groups)
-            )
-        )
+        acquisition = self.lease_client.call_async(request)
         lease = await self.wait(acquisition)
         self.unresolved_acquisition = None
         if not lease.ok:
@@ -1188,7 +1186,7 @@ async def run_session(self, task_id, duration, *, canceled=None, feedback=None):
                 "BIMANUAL_ENDED",
                 json.dumps(
                     {
-                        "session_id": session.identity,
+                        "session_id": session.identity if session is not None else "",
                         "code": result.code,
                         "accepted": accepted,
                     }
