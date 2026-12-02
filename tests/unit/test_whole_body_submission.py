@@ -64,6 +64,28 @@ class WholeBodySubmission(unittest.TestCase):
         self.e.tick(10.02)
         self.assertEqual(len(self.frames), 1)
 
+    def test_only_new_authorized_commands_check_device_readiness(self):
+        checked = []
+
+        def check_ready(motion, now):
+            checked.append(motion.command_id)
+
+        receipt = self.e.submit(self.m, 10., check_ready=check_ready)
+        unauthorized = replace(self.m, command_id='foreign', lease_id='other')
+        with self.assertRaisesRegex(Rejected, 'INVALID_LEASE'):
+            self.e.submit(unauthorized, 10.09, check_ready=check_ready)
+        self.assertFalse(self.stop_requests)
+        self.assertIs(self.e.active, self.m)
+
+        # An authorized replacement after the old target expires must stop the stream.
+        replacement = replace(self.m, command_id='next', stamp=10.09)
+        with self.assertRaisesRegex(Rejected, 'INVALID_LEASE'):
+            self.e.submit(replacement, 10.09, check_ready=check_ready)
+        self.assertEqual(self.stop_requests, [True])
+        self.assertFalse(self.e.lease_id)
+        self.assertEqual(self.e.submit(self.m, 10.10, check_ready=check_ready), receipt)
+        self.assertEqual(checked, [self.m.command_id, replacement.command_id])
+
     def test_sampled_stream_pairs_only_first_joint_sample_with_base(self):
         class Sampled(StreamingExecutor):
             sampled_stream = True

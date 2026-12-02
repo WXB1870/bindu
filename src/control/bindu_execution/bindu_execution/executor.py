@@ -279,11 +279,18 @@ class Executor:
                 chunk=m.mode == 'joint_reference_segment')
         return join(self.path, suffix, switch) if self.path and switch > now else suffix
 
-    def submit(self, m, now):
+    def submit(self, m, now, *, check_ready=None):
+        """Return the original receipt on retries. Check adapter readiness only for a new, leased command."""
         receipt = self.submission(m, now)
         if receipt is not None:
             return receipt
         try:
+            if not self.direct_stream:
+                self._check_command_mode(m)
+                self.tick(now)
+            self.check_lease(m.lease_id, m.epoch, now)
+            if check_ready is not None:
+                check_ready(m, now)
             return self._submit(m, now)
         except Rejected as exc:
             if (self.active and self.active.base_velocity is not None and m.lease_id == self.lease_id
@@ -292,14 +299,15 @@ class Executor:
                 self.halt(now, str(exc), revoke=True, emergency=True)
             raise
 
-    def _submit(self, m, now):
+    def _check_command_mode(self, m):
         try:
             command_mode(m.runtime_mode, self.runtime_mode)
         except ValueError as exc:
             raise Rejected(str(exc)) from exc
-        if not self.direct_stream:
-            self.tick(now)
-        self.check_lease(m.lease_id, m.epoch, now)
+
+    def _submit(self, m, now):
+        if self.direct_stream:
+            self._check_command_mode(m)
         if self.stopping:
             raise Rejected('STOPPING')
         if (m.expected_revision and m.expected_revision != self.revision) or (
@@ -605,10 +613,10 @@ class StreamingExecutor(Executor):
     def _submit(self, motion, now):
         if self.active is not None and now >= self.active.stamp + self.active.valid_for:
             self.halt(now, 'COMMAND_TIMEOUT')
+            raise Rejected('INVALID_LEASE')  # A stream halt revokes the admitted lease.
         timed = self.sampled_stream and motion.mode in ('finite_trajectory', 'joint_reference_segment')
         if ((not timed and (motion.mode not in ('joint_target', 'whole_body_target') or motion.stamp > now)) or
                 (motion.base_velocity is None and 'base' in self.groups)):
-            self.check_lease(motion.lease_id, motion.epoch, now)
             raise Rejected('STREAM_REQUIRES_CURRENT_TARGET')
         return super()._submit(motion, now)
 
