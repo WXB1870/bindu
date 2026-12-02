@@ -11,6 +11,7 @@ import time
 from typing import NamedTuple
 import uuid
 from bindu_contracts.contracts import Event, Motion
+from bindu_contracts.profile import FEEDBACK_MAX_AGE
 from bindu_contracts.ports import ExecutionIO, WholeBodyIO
 from bindu_contracts.runtime_mode import resolve_mode, command_mode, SIMULATION
 from .interpolation import State, Timeline, fit_online, fit_target, fit_timed, fit_stop, join, trim_before
@@ -99,7 +100,7 @@ class Executor:
             raise Rejected('STOP_UNCONFIRMED')
         if self.lease_id or self.stopping:
             raise Rejected('BUSY')
-        if not 0 <= now-self.feedback.stamp <= .2:
+        if not 0 <= now-self.feedback.stamp <= FEEDBACK_MAX_AGE:
             raise Rejected('FEEDBACK_STALE')
         measured_names = (tuple(n for g in groups for n in self.profile.groups.get(g, ()))
                           if getattr(self.io, 'group_feedback', False) else tuple(self.profile.limits))
@@ -130,7 +131,7 @@ class Executor:
 
     def renew(self, lease, epoch, now):
         self.check_lease(lease, epoch, now)
-        self.expires = now + 2.
+        self.expires = now + self.profile.lease_ttl
 
     def control(self, operation, lease, epoch, now):
         """Accept a leased stop or hold; subsequent feedback determines its outcome."""
@@ -337,7 +338,7 @@ class Executor:
             raise Rejected('INVALID_TIME')
         if not (0 < m.valid_for <= 10) or m.stamp > now + .05 or m.stamp < self.last_stamp or now >= m.stamp + m.valid_for:
             raise Rejected('STALE_OR_UNORDERED')
-        if now - self.feedback.stamp > .2:
+        if now - self.feedback.stamp > FEEDBACK_MAX_AGE:
             raise Rejected('FEEDBACK_STALE')
         if m.base_velocity is not None:
             if (m.schema_version != 2 or 'base' not in command_groups or
@@ -434,7 +435,7 @@ class Executor:
             self.emit(now, self.active, 'DEVICE_FEEDBACK_DETAIL', str(exc))
             self.halt(now, 'DEVICE_FEEDBACK_ERROR', revoke=True, emergency=True)
             return
-        if (self.active or self.stopping) and now-self.feedback.stamp > .2:
+        if (self.active or self.stopping) and now-self.feedback.stamp > FEEDBACK_MAX_AGE:
             self.halt(now, 'FEEDBACK_STALE', revoke=True, emergency=True)
             return
         measured_names = self.reference_names if getattr(self.io, 'group_feedback', False) else self.profile.limits
@@ -547,7 +548,7 @@ class Executor:
                     return
                 confirmed = all(state == 'confirmed' for state in states.values())
             else:
-                confirmed = (self.feedback.stamp > self.stop_after_stamp and 0 <= now-self.feedback.stamp <= .2
+                confirmed = (self.feedback.stamp > self.stop_after_stamp and 0 <= now-self.feedback.stamp <= FEEDBACK_MAX_AGE
                              and all(self.joint_at_rest(j) for j in self.profile.limits)
                              and all(abs(v) <= self.profile.feedback_tolerances.get('base_'+axis+'_velocity', 0.)
                                      for axis, v in zip(('linear','angular'), self.feedback.base_velocity)))

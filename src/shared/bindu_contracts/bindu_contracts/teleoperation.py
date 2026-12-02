@@ -4,7 +4,7 @@ Input stamps mark event reception (not the headset capture time). Never refresh
 them when polling. generation fences IK results across clutch/re-anchor events.
 """
 from dataclasses import dataclass
-from typing import Tuple, Protocol
+from typing import Optional, Tuple, Protocol
 import math
 import json
 from pathlib import Path
@@ -151,6 +151,7 @@ class IKRequest:
     seed: Tuple[float, ...]
     target: Tuple[float, ...] = ()  # Empty requests FK only.
     context: Tuple[float, ...] = ()  # Measured non-active joints, sorted by name.
+    result_valid_until: Optional[float] = None  # Source deadline for accepting this result.
 
 
 @dataclass(frozen=True)

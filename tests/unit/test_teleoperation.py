@@ -382,6 +382,21 @@ class VRContracts(unittest.TestCase):
         other=replace(req,request_id='other_1')
         self.assertFalse(self.session.accept_result(IKResult(other,True,'OK',(0.,)*7,POSE),11.21))
 
+    def test_stream_ik_expires_from_earlier_measurement_and_can_recapture(self):
+        self.cfg.update(input_max_age=.25, result_max_age=.06, command_max_age=.08)
+        self.follow()
+        positions = dict.fromkeys(self.names, 0.)
+        self.assertIsNone(self.session.request(positions, 11.10, 11.2))
+        request = self.session.request(positions, 11.17, 11.2)
+        self.assertEqual(request.result_valid_until, 11.17 + .06)
+        self.assertEqual(request.expires, 11.17 + .08)
+        result = IKResult(request, True, 'OK', (0.,) * 7, POSE)
+        self.assertFalse(self.session.accept_result(result, request.result_valid_until))
+        self.session.ingest(replace(self.frame, seq=13, stamp=11.24, grip=1.), 11.24)
+        request = self.session.request(positions, 11.25, 11.25)
+        self.assertEqual(request.result_valid_until, 11.24 + .06)
+        self.assertTrue(self.session.accept_result(replace(result, request=request), 11.27))
+
 
 class RealKinematics(unittest.TestCase):
     @classmethod

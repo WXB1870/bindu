@@ -26,7 +26,7 @@ class KinematicsWorker:
         self.ready, self.busy = False, False
         self.started = time.monotonic()
         self.submitted = 0.
-        self.timeout = config['solve_timeout'] + .2
+        self.timeout = config.get('worker_timeout', config['solve_timeout'] + .2)
         self.process.start()
 
     def submit(self, request):

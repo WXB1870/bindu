@@ -3,7 +3,31 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
+
+
+FEEDBACK_MAX_AGE = .2  # Maximum age of a measured execution state, in seconds.
+
+
+@dataclass(frozen=True)
+class StreamTiming:
+    """Timing of online sources. The device watchdog has its own clock."""
+    frame_period: float
+    input_timeout: float
+    lease_ttl: float
+    worker_timeout: float
+
+    @property
+    def solve_budget(self):
+        return 1.5 * self.frame_period
+
+    @property
+    def result_window(self):
+        return 3 * self.frame_period
+
+    @property
+    def command_ttl(self):
+        return 4 * self.frame_period
 
 
 @dataclass(frozen=True)
@@ -26,6 +50,11 @@ class Profile:
     feedback_tolerances: dict = field(default_factory=dict)
     joint_target_interpolation: str = "adaptive"
     stop_position_tolerances: dict = field(default_factory=dict)
+    stream_timing: Optional[StreamTiming] = None
+
+    @property
+    def lease_ttl(self):
+        return self.stream_timing.lease_ttl if self.stream_timing else 2.
 
     def base_speed(self, axis):
         return self.base_limits.get(axis + "_velocity", .4)
@@ -64,8 +93,19 @@ class Profile:
         if not math.isfinite(max_speed) or max_speed < 0 or (names and max_speed == 0):
             raise ValueError('invalid maximum speed')
         digest = hashlib.sha256(json.dumps(raw, sort_keys=True).encode()).hexdigest()
-        cfg = raw.get('execution', {})
-        allowed = {'max_acceleration', 'max_jerk', 'control_period', 'max_tick_gap', 'stop_timeout', 'joint_dynamics', 'max_transition_duration', 'base_limits', 'feedback_tolerances', 'joint_target_interpolation', 'stop_position_tolerances'}
+        cfg = dict(raw.get('execution', {}))
+        if 'stream_timing' in cfg:
+            timing = cfg['stream_timing']
+            if not isinstance(timing, dict) or set(timing) != {'input_timeout', 'lease_ttl', 'worker_timeout'}:
+                raise ValueError('invalid stream timing settings')
+            timing = StreamTiming(cfg.get('control_period', cls.control_period), **timing)
+            if (any(type(v) not in (float, int) or not math.isfinite(v) or v <= 0
+                    for v in (timing.frame_period, timing.input_timeout, timing.lease_ttl, timing.worker_timeout))
+                    or not timing.solve_budget < timing.result_window < timing.command_ttl
+                    or timing.lease_ttl > 5. or timing.worker_timeout <= timing.solve_budget):
+                raise ValueError('invalid stream timing budgets')
+            cfg['stream_timing'] = timing
+        allowed = {'max_acceleration', 'max_jerk', 'control_period', 'max_tick_gap', 'stop_timeout', 'joint_dynamics', 'max_transition_duration', 'base_limits', 'feedback_tolerances', 'joint_target_interpolation', 'stop_position_tolerances', 'stream_timing'}
         if set(cfg)-allowed:
             raise ValueError('unknown execution setting')
         profile = cls(raw['name'], raw['groups'], raw['limits'], max_speed,

@@ -123,6 +123,13 @@ class TeleopSession:
             raise ValueError('TELEOP_FEEDBACK_STALE')
         if self.mode != 'follow' or self.anchor_pending or self.seq == self.last_requested:
             return None
+        origin = self.frame.stamp
+        result_until = None
+        if 'result_max_age' in self.cfg:
+            origin = min(origin, feedback_stamp)
+            result_until = origin + self.cfg['result_max_age']
+            if now >= result_until:
+                return None
         seed = tuple(positions[n] for n in self.names)
         context = (tuple(positions[n] for n in sorted(self.cfg['kinematics']['locked_joints']))
                    if self.cfg['kinematics'].get('measured_context', False) else ())
@@ -139,12 +146,16 @@ class TeleopSession:
                                      operator_yaw_rad=self.mapping_yaw)
         self.last_requested = self.seq
         return IKRequest(self.identity+'_'+str(self.seq), self.generation, self.frame.stamp,
-                         self.frame.stamp+self.cfg['command_max_age'], self.names, seed, target, context)
+                         origin+self.cfg['command_max_age'], self.names, seed, target, context, result_until)
 
     def accept_result(self, result, now):
         req = result.request
         if (req.generation != self.generation or not req.request_id.startswith(self.identity+'_') or
                 self.mode != 'follow'):
+            return False
+        if req.result_valid_until is not None and (now >= req.result_valid_until or result.code == 'IK_TIMEOUT'):
+            if not req.target:
+                self.anchor_pending = False  # The next fresh frame may establish the anchor.
             return False
         if not 0 <= now-req.stamp < self.cfg['command_max_age'] or req.stamp <= self.last_result:
             raise ValueError('TELEOP_IK_RESULT_EXPIRED')
