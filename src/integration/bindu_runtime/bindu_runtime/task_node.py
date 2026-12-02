@@ -1,4 +1,5 @@
 """Task/skill orchestration talks only to typed capability and execution ports."""
+import json
 import threading
 import time
 import uuid
@@ -40,9 +41,12 @@ class TaskNode(RuntimeNode):
         self.declare_parameter('planner_provider', 'bindu_planning.simulated:PlannerStrategy')
         self.declare_parameter('chunk_provider', 'bindu_vla.simulated:ChunkStrategy')
         self.declare_parameter('navigation_provider', 'bindu_navigation.simulated:SimNavigation')
-        self.strategies = {'planner':load_provider(self.get_parameter('planner_provider').value),
-                           'chunk':load_provider(self.get_parameter('chunk_provider').value)}
-        self.navigation = load_provider(self.get_parameter('navigation_provider').value)
+        providers = {'planner': self.get_parameter('planner_provider').value,
+                     'chunk': self.get_parameter('chunk_provider').value}
+        providers.update(json.loads(self.declare_parameter('strategy_providers', '{}').value))
+        self.strategies = {name: load_provider(path) for name, path in providers.items() if path}
+        navigation = self.get_parameter('navigation_provider').value
+        self.navigation = load_provider(navigation) if navigation else None
         self.scene = Scene()
         self.state = self.health = None
         self.current = None
@@ -67,6 +71,10 @@ class TaskNode(RuntimeNode):
         self.create_service(Trigger, 'navigation/ready', self.navigation_ready, callback_group=self.group)
 
     def readiness_reason(self, navigation_only=False):
+        if self.navigation is None:
+            return 'NAVIGATION_UNAVAILABLE'
+        if not navigation_only and not self.strategies:
+            return 'STRATEGY_UNAVAILABLE'
         state, health = self.state, self.health
         if not state or state.profile_hash != self.profile.digest:
             return 'EXECUTION_STATE_UNAVAILABLE'

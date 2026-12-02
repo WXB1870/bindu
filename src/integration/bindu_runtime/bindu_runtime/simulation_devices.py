@@ -25,20 +25,19 @@ class SimulationDevices:
         if self.simulator_id and self.simulator_id != msg.simulator_id:
             self.failed = True  # A simulator restart requires restarting the executor.
             return
-        values = [seconds(msg.stamp), *msg.joints.position, *msg.joints.velocity,
-                  msg.base_pose.position.x, msg.base_pose.position.y,
-                  msg.base_pose.orientation.x, msg.base_pose.orientation.y,
-                  msg.base_pose.orientation.z, msg.base_pose.orientation.w,
-                  msg.base_velocity.linear.x, msg.base_velocity.angular.z]
+        values = [seconds(msg.stamp), *msg.joints.position, *msg.joints.velocity]
+        if 'base_velocity' in self.profile.capabilities:
+            q = msg.base_pose.orientation
+            values.extend((msg.base_pose.position.x, msg.base_pose.position.y, q.x, q.y, q.z, q.w,
+                           msg.base_velocity.linear.x, msg.base_velocity.angular.z))
+            if abs(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w - 1) > .001:
+                return
         if (not msg.ready or not msg.simulator_id or msg.profile_hash != self.profile.digest
                 or list(msg.joints.name) != self.names or len(msg.joints.position) != len(self.names)
                 or len(msg.joints.velocity) != len(self.names) or not all(math.isfinite(v) for v in values)
                 or not 0 <= self.node.now()-seconds(msg.stamp) <= .2):
             return
         if self.latest and (msg.sequence <= self.latest.sequence or seconds(msg.stamp) <= seconds(self.latest.stamp)):
-            return
-        q = msg.base_pose.orientation
-        if abs(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w - 1) > .001:
             return
         self.simulator_id, self.latest = msg.simulator_id, msg
 

@@ -30,27 +30,32 @@ def assemble_devices(node, profile):
         from .simulation_devices import SimulationDevices, PhysicsJoints, PhysicsBase
         transport = SimulationDevices(node, profile)
         joints = {group: PhysicsJoints(transport, group) for group in profile.groups}
-        base = PhysicsBase(transport)
-        return RobotIO(profile, joints, base), {**joints, 'base': base}
+        base = PhysicsBase(transport) if 'base_velocity' in profile.capabilities else None
+        return RobotIO(profile, joints, base), (dict(joints, base=base) if base is not None else joints)
     if backend != 'kinematic':
         raise ValueError('UNKNOWN_DEVICE_BACKEND')
     for name, default in DEFAULT_DRIVERS.items():
         node.declare_parameter(name, default)
+    node.declare_parameter('joint_group_providers', '{}')
+    providers = json.loads(node.get_parameter('joint_group_providers').value)
+    if not isinstance(providers, dict) or providers.keys() - profile.groups.keys():
+        raise ValueError('UNKNOWN_DRIVER_GROUP')
     joints = {}
     for group, names in profile.groups.items():
         parameter = 'hand_driver_provider' if group == 'hand' else 'joint_driver_provider'
-        provider = node.get_parameter(parameter).value
+        provider = providers.get(group, node.get_parameter(parameter).value)
         neutral = {n: min(profile.limits[n][1], max(profile.limits[n][0], initial.get(n, 0.)))
                    for n in names}
-        if initial or any(neutral.values()):
-            if provider != DEFAULT_DRIVERS[parameter]:
-                raise ValueError('INITIAL_POSE_REQUIRES_SIM_JOINT_DRIVER')
-            joints[group] = load_provider(provider, names, profile.max_speed,
-                                           neutral)
+        configured = any(n in initial for n in names)
+        if provider == DEFAULT_DRIVERS[parameter] and (configured or any(neutral.values())):
+            joints[group] = load_provider(provider, names, profile.max_speed, neutral)
+        elif configured:
+            raise ValueError('INITIAL_POSE_REQUIRES_SIM_JOINT_DRIVER')
         else:
             joints[group] = load_provider(provider, names, profile.max_speed)
-    base = load_provider(node.get_parameter('base_driver_provider').value)
-    return RobotIO(profile, joints, base), {**joints, 'base': base}
+    base = (load_provider(node.get_parameter('base_driver_provider').value)
+            if 'base_velocity' in profile.capabilities else None)
+    return RobotIO(profile, joints, base), (dict(joints, base=base) if base is not None else joints)
 
 
 def inject_simulated_fault(devices, request):

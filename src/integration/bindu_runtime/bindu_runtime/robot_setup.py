@@ -3,17 +3,20 @@
 No ROS imports or device access during validation. Relative paths belong to
 the referencing file; package:// references use the installed ament index.
 """
+from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 import xml.etree.ElementTree as ET
 
 from bindu_contracts.profile import Profile
 from bindu_contracts.resources import resource_file
-from bindu_hardware.position_mapping import PositionMapping
-from bindu_teleoperation.config import load_config
+if TYPE_CHECKING:
+    from bindu_hardware.position_mapping import PositionMapping
 
 
 # Compatibility of two exported model descriptions, not device accuracy goals.
@@ -127,21 +130,28 @@ class RobotSetup:
     digest: str
 
     @classmethod
-    def load(cls, path, packages=None, overrides=None):
+    def load(cls, path, packages=None, overrides=None, *, load_teleop=None):
+        if load_teleop is None:
+            load_teleop = os.getenv('BINDU_EXECUTION_ONLY') != '1'
         path = Path(path).resolve()
         raw = json.loads(path.read_text())
+        raw.setdefault('teleop', None)
+        raw.setdefault('position_mapping', None)
         if (set(raw) != {'schema_version', 'robot_id', 'model', 'profile', 'teleop', 'position_mapping'} or
                 type(raw['schema_version']) is not int or raw['schema_version'] != 1 or
                 not isinstance(raw['robot_id'], str) or not raw['robot_id']):
             raise ValueError('ROBOT_CONFIG_SCHEMA')
-        missing = [key for key in ('model', 'profile', 'teleop') if raw[key] is None]
+        missing = [key for key in ('model', 'profile') if raw[key] is None]
         if missing:
             raise ValueError('ROBOT_CONFIG_INCOMPLETE:' + raw['robot_id'] + ':' + ','.join(missing))
+        if raw['teleop'] is None or not load_teleop:
+            raw['teleop'] = {'single_arm': {}, 'tool': None}
         if overrides:
             if set(overrides) != {'profile', 'tool'}:
                 raise ValueError('ROBOT_CONFIG_OVERRIDES')
             raw['profile'] = overrides['profile']
-            raw['teleop']['tool'] = overrides['tool']
+            if load_teleop:
+                raw['teleop']['tool'] = overrides['tool']
         model, teleop = raw['model'], raw['teleop']
         if (set(model) != {'urdf', 'display_urdf', 'base_frame'} or
                 set(teleop) != {'single_arm', 'tool'} or
@@ -176,6 +186,8 @@ class RobotSetup:
         single = {side: resolve_file(value, path, packages)
                   for side, value in teleop['single_arm'].items()}
         single_configs = {}
+        if single:
+            from bindu_teleoperation.config import load_config
         for side, config_path in single.items():
             config = load_config(config_path, profile, urdf.parent)
             kin = config['kinematics']
@@ -187,7 +199,7 @@ class RobotSetup:
         tool_path = None
         if teleop['tool'] is None:
             groups = [cfg['resource_group'] for cfg in single_configs.values()]
-            if not groups or len(set(groups)) != len(groups):
+            if len(set(groups)) != len(groups):
                 raise ValueError('ROBOT_SINGLE_ARM_GROUPS')
         else:
             tool_path = resolve_file(teleop['tool'], path, packages)
@@ -221,6 +233,7 @@ class RobotSetup:
                 files.append(resolve_file(collision, single[side], packages))
         mapping = None
         if raw['position_mapping'] is not None:
+            from bindu_hardware.position_mapping import PositionMapping
             mapping_path = resolve_file(raw['position_mapping'], path, packages)
             mapping_config = json.loads(mapping_path.read_text())
             # A context-only passive model joint can lack a device channel.

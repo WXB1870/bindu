@@ -66,11 +66,14 @@ class Rig:
         source=Path(__file__).resolve().parents[2]/'src/integration/bindu_runtime/bindu_runtime/execution_node.py'
         tree = ast.parse(source.read_text())
         decoder = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'decode_motion')
+        protocol = ast.parse(source.with_name('execution_protocol.py').read_text())
+        wire_decoder = next(n for n in protocol.body if getattr(n, 'name', '') == 'decode_motion')
+        wire_decoder.name = 'decode_wire_motion'
         definition=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='ExecutionNode')
         handlers=[n for n in definition.body if getattr(n,'name','') in ('lease','control','decode_motion','accept','submit')]
         service_namespace=dict(time=S(monotonic=lambda:self.steady,thread_time=lambda:0.),Motion=Motion,Rejected=Rejected,command_mode=command_mode,
                                seconds=lambda x:x,stamp=lambda x:x,copy=copy)
-        module=ast.Module(body=[decoder, ast.ClassDef(name='Services',bases=[],keywords=[],
+        module=ast.Module(body=[wire_decoder, decoder, ast.ClassDef(name='Services',bases=[],keywords=[],
                          body=handlers,decorator_list=[])],type_ignores=[])
         exec(compile(ast.fix_missing_locations(module),str(source),'exec'),service_namespace)
         self.services=services=service_namespace['Services']()

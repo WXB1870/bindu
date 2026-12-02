@@ -26,12 +26,17 @@ class CommandRouter:
         self.reference.update(target)  # Update only after the adapter accepts.
 
     def write_base(self, velocity):
+        if self.base is None:
+            raise RuntimeError('UNSUPPORTED_CAPABILITY')
         self.base.write_velocity(velocity)
 
     def request_stop(self):
         failures = []
         # One failed endpoint must not prevent stopping the remaining devices.
-        for name, driver in list(self.joints.items()) + [('base', self.base)]:
+        devices = dict(self.joints)
+        if self.base is not None:
+            devices['base'] = self.base
+        for name, driver in devices.items():
             try:
                 driver.request_stop()
             except RuntimeError:

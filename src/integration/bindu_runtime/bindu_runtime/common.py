@@ -9,11 +9,11 @@ from rclpy.impl.implementation_singleton import rclpy_implementation
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from rclpy.parameter import Parameter
 from rcl_interfaces.msg import ParameterDescriptor
-from builtin_interfaces.msg import Time
 from ament_index_python.packages import get_package_share_directory
 from bindu_contracts.profile import Profile
 from bindu_contracts.runtime_mode import resolve_mode, message_matches, SIMULATION, REAL
 from bindu_interfaces.msg import RuntimeEvent
+from .execution_protocol import seconds, stamp
 
 EVENT_QOS = QoSProfile(depth=512, reliability=ReliabilityPolicy.RELIABLE,
                        durability=DurabilityPolicy.VOLATILE)
@@ -21,15 +21,6 @@ EVENT_QOS = QoSProfile(depth=512, reliability=ReliabilityPolicy.RELIABLE,
 # scheduling periods without changing authority; joint feedback has its own
 # tighter freshness check in each session.
 MODE_STATE_MAX_AGE = .5
-
-
-def seconds(stamp):
-    return stamp.sec + stamp.nanosec / 1e9
-
-
-def stamp(value):
-    ns = int(value * 1e9)
-    return Time(sec=ns // 1000000000, nanosec=ns % 1000000000)
 
 
 def joints_at_rest(joints, names, tolerance=.01):

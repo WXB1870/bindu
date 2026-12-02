@@ -28,7 +28,8 @@ class TaskReadiness(unittest.TestCase):
             health=S(ready=True,stamp=S(sec=10,nanosec=0)),
             profile=S(digest='fixture',capabilities=('base_velocity',)), now=lambda:10.1,
             lease_client=ready(),submit_client=ready(),control_client=ready(),locate_client=ready(),
-            navigation=S(config=S(sites={'pickup':None})),busy=threading.Lock(),event=Mock())
+            navigation=S(config=S(sites={'pickup':None})),strategies={'planner': Mock()},
+            busy=threading.Lock(),event=Mock())
         self.node.readiness_reason = lambda navigation_only=False:TaskNode.readiness_reason(self.node,navigation_only)
 
     def test_discovered_action_cannot_hide_missing_executor_service(self):
@@ -52,6 +53,29 @@ class TaskReadiness(unittest.TestCase):
         self.assertEqual(self.node.readiness_reason(navigation_only=True),'')
         self.node.health.ready=False
         self.assertEqual(self.node.readiness_reason(navigation_only=True),'RECORDER_UNAVAILABLE')
+
+    def test_navigation_and_task_report_only_their_required_providers(self):
+        self.node.strategies.clear()
+        self.assertEqual(self.node.readiness_reason(), 'STRATEGY_UNAVAILABLE')
+        self.assertEqual(self.node.readiness_reason(navigation_only=True), '')
+        self.node.navigation = None
+        self.assertEqual(self.node.readiness_reason(navigation_only=True), 'NAVIGATION_UNAVAILABLE')
+
+    def test_strategy_can_be_selected_by_module_and_default_sources_removed(self):
+        import rclpy
+        providers = json.dumps({'planner': '', 'chunk': '', 'my_plan': 'bindu_planning.simulated:PlannerStrategy'})
+        rclpy.init(args=['--ros-args', '-p', "strategy_providers:='" + providers + "'",
+                         '-p', "navigation_provider:=''"])
+        try:
+            node = TaskNode()
+            try:
+                self.assertEqual(set(node.strategies), {'my_plan'})
+                self.assertIsInstance(node.strategies['my_plan'], PlannerStrategy)
+                self.assertIsNone(node.navigation)
+            finally:
+                node.destroy_node()
+        finally:
+            rclpy.shutdown()
 
     def test_readiness_query_does_not_acquire_authority(self):
         reply=TaskNode.ready(self.node,None,S())

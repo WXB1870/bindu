@@ -215,7 +215,9 @@ class SnowbotAdapterTests(unittest.TestCase):
         motion = self.prepared()
         path = ROOT/'src/integration/bindu_runtime/bindu_runtime/execution_node.py'
         cls = next(n for n in ast.parse(path.read_text()).body if getattr(n, 'name', '') == 'ExecutionNode')
-        methods = [n for n in cls.body if getattr(n, 'name', '') in ('decode_motion', 'accept', 'lease', 'control')]
+        methods = [n for n in cls.body if getattr(n, 'name', '') in ('accept', 'lease', 'control')]
+        protocol = ast.parse(path.with_name('execution_protocol.py').read_text())
+        methods.append(next(n for n in protocol.body if getattr(n, 'name', '') == 'decode_motion'))
         seconds = lambda stamp: stamp.sec+stamp.nanosec*1e-9
         stamp = lambda t: S(sec=int(t*1e9)//1_000_000_000, nanosec=int(t*1e9)%1_000_000_000)
         ns = dict(Motion=Motion, Rejected=Rejected, seconds=seconds, stamp=stamp,
@@ -224,7 +226,7 @@ class SnowbotAdapterTests(unittest.TestCase):
         node = S(engine=self.engine, robot_io=self.io, profile=self.profile, closing=False,
                  runtime_mode='real', now=lambda: self.now, accepted_pub=Mock())
         node.accept = lambda msg: ns['accept'](node, msg)
-        node.decode_motion = lambda msg: ns['decode_motion'](node, msg)
+        node.decode_motion = ns['decode_motion']
         def message(m):
             return S(**dict(command_id=m.command_id, task_id=m.task_id, observation_id=m.observation_id,
                 runtime_mode=m.runtime_mode, schema_version=m.schema_version, mode=m.mode,

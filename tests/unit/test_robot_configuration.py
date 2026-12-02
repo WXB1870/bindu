@@ -68,6 +68,60 @@ def fixture(folder, arms=7, waist=2, positive_limit=False):
 
 
 class RobotConfigurationTests(unittest.TestCase):
+    def test_joint_only_and_base_only_run_with_only_their_own_devices(self):
+        from bindu_execution.executor import Executor
+        from bindu_runtime.device_assembly import assemble_devices
+
+        selections = (
+            ({'axis': ['hinge']}, {'hinge': [-1., 1.]}, 'joint_position',
+             '<link name="tip"/><joint name="hinge" type="revolute"><parent link="root"/>'
+             '<child link="tip"/><limit lower="-1" upper="1" velocity="1"/></joint>'),
+            ({}, {}, 'base_velocity', ''),
+        )
+        for groups, limits, capability, joints_xml in selections:
+            with self.subTest(capability=capability), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                profile = dict(name='minimal', groups=groups, limits=limits, capabilities=[capability])
+                if groups:
+                    profile['max_speed'] = .5
+                (folder/'profile.json').write_text(json.dumps(profile))
+                (folder/'model.urdf').write_text('<robot name="minimal"><link name="root"/>' + joints_xml + '</robot>')
+                model = dict(urdf='model.urdf', display_urdf='model.urdf', base_frame='root')
+                selection = dict(schema_version=1, robot_id='minimal', model=model, profile='profile.json')
+                path = folder/'robot.json'
+                path.write_text(json.dumps(selection))
+                robot = RobotSetup.load(path)
+                self.assertEqual(robot.single_arm_configs, {})
+                self.assertIsNone(robot.position_mapping)
+                selection['teleop'] = dict(single_arm={'left': 'absent.json'}, tool=None)
+                path.write_text(json.dumps(selection))
+                self.assertEqual(RobotSetup.load(path, load_teleop=False).profile.digest, robot.profile.digest)
+
+                params = dict(hand_driver_provider='absent:Hand')
+                params['base_driver_provider' if groups else 'joint_driver_provider'] = 'absent:Driver'
+                if groups:
+                    params['joint_driver_provider'] = 'absent:Default'
+                    params['joint_group_providers'] = json.dumps(
+                        {'axis': 'bindu_hardware.drivers.simulated_joints:SimJointDriver'})
+                node = Mock(runtime_mode='simulation')
+                node.declare_parameter.side_effect = lambda key, value, **kw: params.setdefault(key, value)
+                node.get_parameter.side_effect = lambda key: SimpleNamespace(value=params[key])
+                io, devices = assemble_devices(node, robot.profile)
+                resources = ['axis'] if groups else ['base']
+                engine = Executor(robot.profile, io)
+                engine.acquire('example', resources, 1., 10.)
+                self.assertEqual(set(devices), set(resources))
+                self.assertEqual(set(io.feedback.source_stamps), set(resources))
+                engine.halt(10.)
+                engine.tick(10.01)
+                self.assertFalse(io.stop_failures)
+                self.assertIsNone(engine.stopping)
+                if not groups:
+                    profile['capabilities'].append('joint_position')
+                    (folder/'profile.json').write_text(json.dumps(profile))
+                    with self.assertRaisesRegex(ValueError, 'invalid joint groups'):
+                        Profile.load(folder/'profile.json')
+
     def test_real_bimanual_deployment_uses_only_required_modules_without_recorder(self):
         from launch import LaunchContext
         from bindu_runtime.teleop_assembly import assemble

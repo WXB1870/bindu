@@ -132,6 +132,15 @@ class Executor:
         self.check_lease(lease, epoch, now)
         self.expires = now + 2.
 
+    def control(self, operation, lease, epoch, now):
+        """Accept a leased stop or hold; subsequent feedback determines its outcome."""
+        self.check_lease(lease, epoch, now)
+        if operation not in ('stop', 'hold'):
+            raise Rejected('INVALID_OPERATION')
+        self.halt(now)
+        ok = bool(self.stopping) or not bool(self.io.stop_failures)
+        return ok, 'STOP_REQUESTED' if ok else 'STOP_REQUEST_FAILED'
+
     def halt(self, now, code='CANCELED', revoke=False, emergency=False, effective_at=None):
         if (revoke or emergency) and self.lease_id:
             self.lease_id = ''
@@ -185,7 +194,8 @@ class Executor:
             # is still converging. Keep that resting reference until feedback
             # confirms it instead of truncating it at the measured position.
             try:
-                self.io.write_base((0., 0.))
+                if 'base_velocity' in self.profile.capabilities:
+                    self.io.write_base((0., 0.))
                 self.stopping = (motion, code)
                 self.active = None
                 self.emit(now, motion, 'STOPPING', code)

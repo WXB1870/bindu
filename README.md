@@ -2,6 +2,8 @@
 
 Bindu 是基于 ROS 2 的模块化机器人控制系统，面向遥操作与移动操作。通过公共接口连接目标输入、运动求解、任务能力和设备控制，使算法与机器人硬件能够独立替换。
 
+第一次给 Bindu 加功能，可从[独立接入算法和设备](src/integration/bindu_runtime/README.md#独立接入算法和设备)开始。Dexbot‑2 的机器人包按提交锁定本分支的 Bindu，在同一执行接口上接入双臂、可选底盘和外部算法。Snowbot 使用其应用仓库锁定的版本。
+
 Bindu提供硬件无关的机器人能力、共享执行契约和运行装配。Snowbot是基于Bindu的双臂遥操作应用，专属操作流程、场景参数和现场资料在独立的[Snowbot仓库](https://github.com/WXB1870/snowbot)维护，可复用能力与接口在Bindu维护。
 
 Bindu 与 Snowbot 各维护 `main` 和 `xavier/session-v3-position-impedance`。两仓 main 保持现有架构，作为真机部署维护线；会话、通信与分层重构仅在配套精简分支继续开发，完成验收后再合入 main。Snowbot 两条应用分支通过 `dependencies.repos` 分别固定对应 Bindu 提交；共享修复先进入 main，再同步到精简分支。

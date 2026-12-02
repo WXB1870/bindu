@@ -45,13 +45,14 @@ class Profile:
     @classmethod
     def load(cls, path):
         raw = json.loads(Path(path).read_text())
-        if (not isinstance(raw['groups'], dict) or not raw['groups'] or
+        base_only = not raw['groups'] and 'base_velocity' in raw['capabilities'] and 'joint_position' not in raw['capabilities']
+        if (not isinstance(raw['groups'], dict) or (not raw['groups'] and not base_only) or
                 any(not isinstance(g, str) or not g or not isinstance(js, list) or not js or
                     any(not isinstance(n, str) or not n for n in js)
                     for g, js in raw['groups'].items())):
             raise ValueError('invalid joint groups')
         names = [j for group in raw['groups'].values() for j in group]
-        if len(names) != len(set(names)) or not names:
+        if len(names) != len(set(names)):
             raise ValueError('joint names must be unique and nonempty')
         if set(raw['limits']) != set(names):
             raise ValueError('joint limit layout must match groups')
@@ -59,14 +60,15 @@ class Profile:
             lo, hi = raw['limits'][name]
             if not all(type(x) in (float, int) and math.isfinite(x) for x in (lo, hi)) or lo >= hi:
                 raise ValueError('invalid joint position limits')
-        if not math.isfinite(raw['max_speed']) or raw['max_speed'] <= 0:
+        max_speed = raw.get('max_speed', 0.) if base_only else raw['max_speed']
+        if not math.isfinite(max_speed) or max_speed < 0 or (names and max_speed == 0):
             raise ValueError('invalid maximum speed')
         digest = hashlib.sha256(json.dumps(raw, sort_keys=True).encode()).hexdigest()
         cfg = raw.get('execution', {})
         allowed = {'max_acceleration', 'max_jerk', 'control_period', 'max_tick_gap', 'stop_timeout', 'joint_dynamics', 'max_transition_duration', 'base_limits', 'feedback_tolerances', 'joint_target_interpolation', 'stop_position_tolerances'}
         if set(cfg)-allowed:
             raise ValueError('unknown execution setting')
-        profile = cls(raw['name'], raw['groups'], raw['limits'], raw['max_speed'],
+        profile = cls(raw['name'], raw['groups'], raw['limits'], max_speed,
                       tuple(raw['capabilities']), digest, **cfg)
         if profile.joint_target_interpolation not in ('adaptive','synchronized'):
             raise ValueError('invalid joint target interpolation')

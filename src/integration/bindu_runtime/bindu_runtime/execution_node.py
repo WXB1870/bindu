@@ -12,7 +12,7 @@ from rclpy.task import Future
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.signals import SignalHandlerOptions
 from rcl_interfaces.msg import ParameterDescriptor
-from bindu_contracts.contracts import Motion
+from .execution_protocol import decode_motion as decode_wire_motion, execution_state
 from .device_assembly import assemble_devices, inject_simulated_fault
 from bindu_execution.executor import Executor, Rejected
 from bindu_interfaces.msg import ExecutionState, MotionCommand
@@ -21,20 +21,10 @@ from .common import RuntimeNode, seconds, stamp, EVENT_QOS
 
 
 def decode_motion(msg):
-    if any(v != 0. for v in (msg.velocity.linear.y, msg.velocity.linear.z,
-                            msg.velocity.angular.x, msg.velocity.angular.y)):
-        raise Rejected('UNSUPPORTED_VELOCITY_AXIS')
-    if any(p.effort for p in msg.points):
-        raise Rejected('UNSUPPORTED_TRAJECTORY_EFFORT')
-    return Motion(msg.command_id, msg.lease_id, msg.epoch, msg.profile_hash,
-               msg.task_id, msg.observation_id, msg.mode, msg.resource_group,
-               seconds(msg.stamp), msg.valid_for, tuple(msg.joint_names),
-               tuple(msg.positions), tuple(seconds(p.time_from_start) for p in msg.points),
-               tuple(tuple(p.positions) for p in msg.points),
-               (msg.velocity.linear.x, msg.velocity.angular.z), msg.duration, msg.schema_version,
-               tuple(tuple(p.velocities) for p in msg.points) if any(p.velocities for p in msg.points) else (),
-               tuple(tuple(p.accelerations) for p in msg.points) if any(p.accelerations for p in msg.points) else (),
-               msg.expected_revision, tuple(msg.resource_groups), msg.runtime_mode, msg.rigid_reference)
+    try:
+        return decode_wire_motion(msg)
+    except ValueError as exc:
+        raise Rejected(str(exc)) from exc
 
 
 class ExecutionNode(RuntimeNode):
@@ -229,15 +219,7 @@ class ExecutionNode(RuntimeNode):
                 return reply
             if self.closing:
                 raise Rejected('SHUTDOWN')
-            self.engine.check_lease(request.lease_id, request.epoch, self.now())
-            if request.operation not in ('stop', 'hold'):
-                raise Rejected('INVALID_OPERATION')
-            self.engine.halt(self.now())
-            # A newly accepted smooth stop has not called the device stop yet.
-            # Previous failed stop attempts must not reject this new request;
-            # eventual success/failure is still reported by execution state.
-            reply.ok = bool(self.engine.stopping) or not bool(self.robot_io.stop_failures)
-            reply.code = 'STOP_REQUESTED' if reply.ok else 'STOP_REQUEST_FAILED'
+            reply.ok, reply.code = self.engine.control(request.operation, request.lease_id, request.epoch, self.now())
         except Rejected as exc:
             reply.ok, reply.code = False, str(exc)
         return reply
@@ -279,66 +261,18 @@ class ExecutionNode(RuntimeNode):
             self.last_event = None
             complete = set(fb.positions) == set(self.profile.limits)
             self.event('DEVICE_FEEDBACK_RECOVERED','STARTUP_READY' if complete else 'PARTIAL_FEEDBACK')
-        msg = ExecutionState(stamp=stamp(now), feedback_stamp=stamp(fb.stamp),
-                             instance_id=self.instance_id, profile_hash=self.profile.digest,
-                             simulated=fb.simulated, runtime_mode=self.runtime_mode, device_backend=self.device_backend,
-                             base_x=fb.base_x, base_y=fb.base_y, base_yaw=fb.base_yaw)
-        msg.joints.header.stamp = stamp(fb.stamp)
-        msg.feedback_sources = list(self.robot_io.feedback.source_stamps)
-        msg.source_stamps = [stamp(t) for t in self.robot_io.feedback.source_stamps.values()]
-        msg.stop_failures = list(self.robot_io.stop_failures)
-        msg.joints.name = list(fb.positions)
-        msg.joints.position = list(fb.positions.values())
-        msg.missing_feedback_groups = [g for g, names in self.profile.groups.items()
-            if any(n not in fb.positions or n not in fb.joint_velocities for n in names)]
         read_reference = getattr(self.robot_io, 'sampled_reference', None)
         sampled_reference = read_reference() if read_reference is not None else None
-        msg.reference.header.stamp = stamp(sampled_reference[0] if sampled_reference is not None else now)
         reference = sampled_reference[1] if sampled_reference is not None else self.robot_io.reference_positions
-        msg.reference.name = list(reference)
-        msg.reference.position = list(reference.values())
-        # An empty JointState velocity vector explicitly means unavailable.
-        # Untagged finite differences must not masquerade as measured rest.
-        msg.joints.velocity = ([fb.joint_velocities[j] for j in msg.joints.name]
-                               if all(j in fb.joint_velocities for j in msg.joints.name) else [])
-        msg.base_velocity.linear.x, msg.base_velocity.angular.z = fb.base_velocity
-        msg.revision = self.engine.revision
-        msg.lease_active = bool(self.engine.lease_id)
-        msg.lease_epoch = self.engine.epoch
-        msg.lease_resources = list(self.engine.groups) if self.engine.lease_id else []
-        if sampled_reference is not None:
-            msg.reference.velocity = [sampled_reference[2][j] for j in msg.reference.name]
-            msg.reference_accelerations = [sampled_reference[3][j] for j in msg.reference.name]
-            msg.reference_jerks = []  # Supplemental servo message does not export jerk.
-        elif self.engine.reference:
-            values = dict(zip(self.engine.reference_names, zip(self.engine.reference.v,
-                          self.engine.reference.a, self.engine.reference.j)))
-            msg.reference.velocity = [values.get(j, (0., 0., 0.))[0] for j in msg.reference.name]
-            msg.reference_accelerations = [values.get(j, (0., 0., 0.))[1] for j in msg.reference.name]
-            msg.reference_jerks = [values.get(j, (0., 0., 0.))[2] for j in msg.reference.name]
-        else:
-            msg.reference.velocity = [0.]*len(msg.reference.name)
-            msg.reference_accelerations = [0.]*len(msg.reference.name)
-            msg.reference_jerks = [0.]*len(msg.reference.name)
-        if self.engine.stopping:
-            e, code = self.engine.stopping
-            msg.command_id, msg.task_id = (e.command_id, e.task_id) if e else ('', '')
-            msg.state, msg.code = 'STOPPING', code
-        elif active:
-            msg.command_id, msg.task_id, msg.state, msg.code = active.command_id, active.task_id, 'RUNNING', 'OK'
-        elif self.last_event:
-            e = self.last_event
-            msg.command_id, msg.task_id, msg.state, msg.code = e.command_id, e.task_id, e.state, e.code
-        else:
-            msg.state, msg.code = 'IDLE', 'OK'
+        msg = execution_state(self.engine, now, self.instance_id, self.device_backend, self.last_event,
+                              source_stamps=self.robot_io.feedback.source_stamps, reference=reference,
+                              sampled_reference=sampled_reference)
         replay = getattr(self.engine, 'replay', None)
         if replay is not None and self.engine.replay_wait is not None and not replay.lease_id:
             msg.state, msg.code = 'WAIT_REST', 'WAIT_REST'
             msg.task_id, msg.command_id = replay.motion.task_id, replay.motion.command_id
             if self.engine.steady()-self.engine.replay_wait[0] >= self.robot_io.replay_timing['completion_timeout_s']:
                 msg.state, msg.code = 'FAILED', 'REPLAY_NOT_SETTLED'
-        if msg.missing_feedback_groups and msg.state == 'IDLE':
-            msg.code = 'FEEDBACK_INCOMPLETE:'+','.join(msg.missing_feedback_groups)
         self.record_tick_phase('state_ready')
         self.state_pub.publish(msg)
         self.record_tick_phase('state_published')

@@ -10,11 +10,55 @@
 |---|---|
 | 场景选择、配置与参数接线 | [配置目录](#配置目录)、[扫雪遥操作](#扫雪遥操作) |
 | 初次构建、数值依赖与ABI | [编译与运行](#编译与运行) |
+| 新增算法、替换驱动、裁剪执行安装 | [独立接入算法和设备](#独立接入算法和设备) |
 | Snowbot机器人部署与日常操作 | [应用部署指南](https://github.com/WXB1870/snowbot/blob/main/运行与验证.md) |
 | 旧位置接口专项 | [旧四节点接口](#snowbot-真机最小遥操作) |
 | 节点实现与相关验证 | [源码导航](#源码导航)、[接入与验证](#接入与验证) |
 
 各行按任务选择；历史最小接口步骤无需作为日常部署的前置阅读。
+
+## 独立接入算法和设备
+
+**增加控制源。** 把算法放在自己的包和 ROS 节点中。普通 `rclpy` 节点使用
+`bindu_runtime.execution_client.ExecutionClient(node, profile=profile, runtime_mode=mode)` 连接同一命名空间的执行服务。
+收到匹配的 `execution/state` 后，通过 `client.leases` 申请、续租所需资源。
+下面是双臂控制源的一帧示例，目标取自当前测量。可以在同一处换成算法算出的具名目标。
+
+```python
+from bindu_contracts.contracts import Motion
+from bindu_interfaces.srv import SubmitMotion
+from bindu_runtime.execution_protocol import encode_motion, seconds
+
+def measured_hold(profile, state, grant, groups, command_id, observation_id):
+    names = tuple(j for group in groups for j in profile.groups[group])
+    measured = dict(zip(state.joints.name, state.joints.position))
+    motion = Motion(command_id=command_id, task_id='hold', observation_id=observation_id,
+        lease_id=grant.lease_id, epoch=grant.epoch, profile_hash=grant.profile_hash,
+        mode='joint_target', group='', resource_groups=tuple(groups), schema_version=2,
+        stamp=seconds(state.feedback_stamp), valid_for=0.1, runtime_mode=state.runtime_mode,
+        names=names, positions=tuple(measured[j] for j in names))
+    return SubmitMotion.Request(command=encode_motion(motion))
+```
+
+将请求交给 `client.submit.call_async(...)`。提交回执给出执行器接纳的版本。收尾时通过
+`client.control` 发送带原租约的 `stop`，观察同一执行实例、命令和任务的终态，仍持有租约时再释放。
+执行记录消费 `execution/accepted` 和 `events`。
+
+**替换任务策略。** 在自己的 Python 包中提供类或工厂，实现
+`async plan(profile, group, start, target) -> JointPlan`。在任务节点的字符串参数
+`strategy_providers` 中配置 `{"my_plan":"my_package.planner:Planner","chunk":""}`，
+即可在任务请求中选择 `my_plan`，并移除示例动作块策略。默认规划器也可用空字符串关闭。
+
+**裁剪或替换设备。** 本体选择只需模型和 profile，按用途填写 `teleop` 和
+`position_mapping`。纯底盘使用空 `groups`、空 `limits` 和 `base_velocity`。
+运动学模拟按实际组装配驱动。字符串参数 `joint_group_providers='{"neck":"my_package.drivers:Neck"}'`
+可单独替换一组，工厂接收具名轴序和速度上限，返回提供 `write_positions`、`read`、
+`request_stop` 的适配器。底盘按 `base_velocity` 能力加载 `base_driver_provider`。
+状态的 `feedback_sources` 和 `source_stamps` 列出实际参与的反馈来源。
+
+纯执行安装在解析依赖、构建和启动时设置 `BINDU_EXECUTION_ONLY=1`，再用
+`colcon build --packages-up-to bindu_runtime`。该组合包含契约、消息、执行、设备和运行装配五个 Bindu 包。
+需要算法时单独安装对应包。启用完整默认装配时取消该环境变量。
 
 ## 编译与运行
 
@@ -315,7 +359,7 @@ bash tools/snowbot_teleop.sh status --config "$BINDU_TELEOP_WORKSPACE/site-inter
 
 ### 旧四节点配方与操作接口
 
-选择[snowbot_real_teleop.json](../../../../../snowbot/src/snowbot_bringup/config/examples/snowbot/snowbot_real_teleop.json)，装配仅有`execution`（`snowbot_adapter`）、`teleop_mode`、`teleop_tool`、`vr_input`四个ROS节点，QP子进程由工具节点管理。位置控制覆盖双臂各J1～J7及两轴腰部；头／第8轴作为实测上下文。不启动记录器、单臂、描述／显示、导航、任务、感知或VLA；ROS必要诊断仍保留。包安装依赖尚未裁剪。
+选择[snowbot_real_teleop.json](../../../../../snowbot/src/snowbot_bringup/config/examples/snowbot/snowbot_real_teleop.json)，装配仅有`execution`（`snowbot_adapter`）、`teleop_mode`、`teleop_tool`、`vr_input`四个ROS节点，QP子进程由工具节点管理。位置控制覆盖双臂各J1～J7及两轴腰部；头／第8轴作为实测上下文。不启动记录器、单臂、描述／显示、导航、任务、感知或VLA；ROS必要诊断仍保留。该遥操作配方使用完整遥操作依赖。
 
 先加载匹配的ROS、底层`snowbot_ctl_msgs`和Bindu工作区，运动学依赖按[环境准备](../../../运行与验证.md#环境准备与构建)配置。此命令启动上层只读装配，不启动底层设备：
 
@@ -394,7 +438,7 @@ ros2 launch bindu_runtime teleop_only.launch.py config:=/absolute/path/deploymen
 
 真机目标为Ubuntu 22.04／ROS 2 Humble，接收关节位置命令，具体SDK待核实。准备与装卸属于显式操作，不混入连续工具位姿；实体夹爪及反馈需单独适配，接口条件统一见[工具操作契约](../../../动作执行契约.md#61-snowbot-工具操作与握持切换)，模拟装配见[运行入口](../../capabilities/bindu_teleoperation/README.md#遥操作专用装配与暂停)。
 
-**当前实现边界：** `teleop_only.launch.py` 已通过配置复用 Snowbot 模拟装配；`g1_sim.launch.py` 已有遥操作、双臂、VR、Pi、导航等部分开关，各示例 launch 的开关并不一致；`bindu_runtime`的包依赖仍集中声明，停用节点时仍保留安装依赖。当前遥操作会话依赖执行服务和记录器健康状态，`RuntimeNode` 仍拒绝真实设备模式。模块裁剪、最小依赖打包和现场转接需针对具体部署分别实现并验证。
+**当前实现边界：** `teleop_only.launch.py` 已通过配置复用 Snowbot 模拟装配；`g1_sim.launch.py` 已有遥操作、双臂、VR、Pi、导航等部分开关，各示例 launch 的开关并不一致；`bindu_runtime`的包依赖仍集中声明，默认完整安装保留这些依赖。当前遥操作会话的就绪条件由所选配方决定。纯执行安装和关节组驱动选择见[独立接入算法和设备](#独立接入算法和设备)，具体设备的现场转接仍按其执行与停止接口验证。
 
 
 

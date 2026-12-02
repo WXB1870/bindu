@@ -4,7 +4,7 @@ from .feedback import FeedbackCollector
 
 class RobotIO:
     """Thin composition of command and feedback ports; owns no device physics."""
-    def __init__(self, profile, joint_drivers, base_driver):
+    def __init__(self, profile, joint_drivers, base_driver=None):
         self.commands = CommandRouter(profile, joint_drivers, base_driver)
         self.feedback = FeedbackCollector(profile, joint_drivers, base_driver)
         self.stop_failures = ()

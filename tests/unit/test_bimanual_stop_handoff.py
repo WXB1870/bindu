@@ -402,14 +402,13 @@ class StopRevisionFence(ExecutionFixture):
         revision = self.e.revision
         self.e.renew(self.m.lease_id,self.m.epoch,10.)
         self.assertEqual(self.e.revision,revision)
-        path = SOURCE.with_name('execution_node.py')
-        node = ast.parse(path.read_text())
-        body = '\n'.join(ast.unparse(n) for n in ast.walk(node) if
-                         isinstance(n,ast.Assign))
-        for field in ('reply.revision = self.engine.revision',
-                      'msg.revision = self.engine.revision',
-                      'msg.lease_epoch = self.engine.epoch'):
-            self.assertIn(field,body)
+        for module, fields in (
+                ('execution_node.py', ('reply.revision = self.engine.revision',)),
+                ('execution_protocol.py', ('msg.revision = engine.revision', 'msg.lease_epoch = engine.epoch'))):
+            tree = ast.parse(SOURCE.with_name(module).read_text())
+            assigns = {ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Assign)}
+            for field in fields:
+                self.assertIn(field, assigns)
 
     def test_equal_timestamp_late_submit_is_rejected_after_hold_and_fresh_revision_resumes(self):
         before = self.e.revision
