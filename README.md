@@ -2,7 +2,7 @@
 
 Bindu 是基于 ROS 2 的模块化机器人控制系统，面向遥操作与移动操作。通过公共接口连接目标输入、运动求解、任务能力和设备控制，使算法与机器人硬件能够独立替换。
 
-第一次给 Bindu 加功能，可从[独立接入算法和设备](src/integration/bindu_runtime/README.md#独立接入算法和设备)开始。Dexbot‑2 的机器人包按提交锁定本分支的 Bindu，在同一执行接口上接入双臂、可选底盘和外部算法。Snowbot 使用其应用仓库锁定的版本。
+给 Bindu 加算法或替换驱动，可从独立 ROS 包接入。Dexbot‑2 和 Snowbot 各自在机器人仓库中锁定 Bindu 版本。[开发接入入口](src/integration/bindu_runtime/README.md#独立接入算法和设备)
 
 Bindu提供硬件无关的机器人能力、共享执行契约和运行装配。Snowbot是基于Bindu的双臂遥操作应用，专属操作流程、场景参数和现场资料在独立的[Snowbot仓库](https://github.com/WXB1870/snowbot)维护，可复用能力与接口在Bindu维护。
 
@@ -97,7 +97,7 @@ bindu/
 |---|---|
 | 模块职责、装配边界及尚未实现的设计 | [软件架构](软件架构设计.md)，具体实现见各模块 README |
 | 动作身份、时间、控制权、反馈与停止语义 | [动作执行契约](动作执行契约.md) |
-| 环境、构建、运行和验证步骤 | [运行与验证](运行与验证.md)；配置选择见[运行装配](src/integration/bindu_runtime/README.md#配置目录) |
+| 环境、构建、运行和验证步骤 | [构建与模拟启动](src/integration/bindu_runtime/README.md#编译与运行)、[配置选择](src/integration/bindu_runtime/README.md#配置目录) |
 | Snowbot／118现场配方、问题与验收 | [Snowbot仓库](https://github.com/WXB1870/snowbot)及[底层驱动问题记录](https://github.com/WXB1870/snowbot/blob/main/底层驱动问题记录.md) |
 
 主工作区另有本地的`项目上下文.md`、`当前进度.md`、`决策记录.md`与`过程记录/`，分别保存稳定条件、当前摘要、重要取舍和历史证据；历史选型、来源对照、源码盘点及架构图册位于本地`reference/documents/`，按主题检索；这些本地材料不随Git分发，新克隆按本文、工程文档与源码使用。Snowbot跨仓库入口使用GitHub链接，不依赖本机目录布局。
@@ -113,11 +113,11 @@ bindu/
 | 手柄按键、位姿映射、滤波、握持与会话 | [遥操作](src/capabilities/bindu_teleoperation/README.md#按任务查阅) |
 | 插值、期限、控制权与停止 | [执行模块](src/control/bindu_execution/README.md#扫雪位置执行)、[执行契约](动作执行契约.md#6-执行状态与停止)相关章节 |
 | 模型、设备接口与反馈 | [本体模型](src/hardware/bindu_description/README.md#机器人模型与资产)、[设备适配](src/hardware/bindu_hardware/README.md#snowbot-位置接入) |
-| 场景配置、部署或验证 | [运行装配](src/integration/bindu_runtime/README.md#按任务查阅)、[运行与验证](运行与验证.md#按需查阅) |
+| 场景配置、部署或验证 | [配置选择](src/integration/bindu_runtime/README.md#配置目录)、[验证入口](#当前状态与验证入口) |
 | 导航与其他能力 | 从上方模块导航选择本次涉及的模块 |
 
 ## 当前状态与验证入口
 
 已接入单臂、普通双臂与工具耦合遥操作、共享执行、Snowbot位置设备接口及可选PhysX反馈；实体握持、真实设备标定和完整真机运行尚未验收。功能边界与配置选择见[运行装配](src/integration/bindu_runtime/README.md)，输入滤波及插值的实际路径见[位置执行说明](src/control/bindu_execution/README.md#当前snowbot-vr链路的滤波与插值)。
 
-测试按单元、集成、物理、回放与公共夹具分类；命令和前提统一见[分组测试](运行与验证.md#测试)，平台与部署限制见[环境准备](运行与验证.md#环境准备与构建)。历史批次结果保留在本地过程记录和实验产物中。
+在仓库根目录运行 `python3 -m tests --list` 可查看单元、集成、物理和回放检查。构建所需依赖见[编译与运行](src/integration/bindu_runtime/README.md#编译与运行)。历史批次结果保留在本地过程记录和实验产物中。

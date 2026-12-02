@@ -31,7 +31,7 @@ ros2 launch bindu_runtime snowbot_adapter.launch.py \
   runtime_mode:=simulation recording_mode:=normal
 ```
 
-其他已加载相同环境的终端可执行 `ros2 topic echo /bindu_snowbot/execution/state --once`；Ctrl+C 收尾。真实位置接入需要另行构建厂商消息、配置路由并核对新鲜反馈，按 [现场部署顺序](../../integration/bindu_runtime/README.md#snowbot-真机最小遥操作) 操作，默认只读。
+其他已加载相同环境的终端可执行 `ros2 topic echo /bindu_snowbot/execution/state --once`；Ctrl+C 收尾。真实位置接入需要另行构建厂商消息、配置路由并核对新鲜反馈，按 [现场部署顺序](https://github.com/WXB1870/snowbot#现场运行) 操作，默认只读。
 
 ## 职责与边界
 
@@ -46,7 +46,7 @@ ros2 launch bindu_runtime snowbot_adapter.launch.py \
 
 独立[snowbot_gripper.py](../../../../../snowbot/src/snowbot_hardware/snowbot_hardware/gripper.py)提供夹爪位置闭环、装卸授权、到位与保持确认，默认标定门槛禁止夹爪写入。通过健康、路由和控制权检查后才允许写位置；现有底层缺口与当前适配边界集中见[底层驱动问题记录](../../../../../snowbot/docs/底层驱动问题记录.md)。
 
-该位置入口默认只读，已供[真机最小遥操作](../../integration/bindu_runtime/README.md#snowbot-真机最小遥操作)复用；独立夹爪开合见[真实夹爪位置闭环](#snowbot真实夹爪位置闭环)，实体夹持及虚握确认仍待接入。底层已有柔顺；六维力传感器的坐标、去皮和接口仍需接入与标定。Isaac空铲实验的载荷通路由仓库级工具实现，Snowbot六维传感器接口仍待接入。接入状态和运行步骤见[Snowbot 位置控制适配层](#snowbot-位置控制适配层)。
+该位置入口默认只读，已供[真机最小遥操作](https://github.com/WXB1870/bindu/blob/32f4601e71e1aa2840766b341c537e763ef9c2d6/src/integration/bindu_runtime/README.md#snowbot-真机最小遥操作)复用；独立夹爪开合见[真实夹爪位置闭环](#snowbot真实夹爪位置闭环)，实体夹持及虚握确认仍待接入。底层已有柔顺；六维力传感器的坐标、去皮和接口仍需接入与标定。Isaac空铲实验的载荷通路由仓库级工具实现，Snowbot六维传感器接口仍待接入。接入状态和运行步骤见[Snowbot 位置控制适配层](#snowbot-位置控制适配层)。
 
 已盘点的底层源码包含启动回位／清零，看门狗不支持新实例接管旧会话；现场待命及夹爪接口按用户要求先假定可用，正式测试前核实。适配器只读设置作用于上层写入，底层仍保留自身启动动作。默认待命、受控重新绑定与持载重启边界统一见[实机启动方案](../../../软件架构设计.md#832-snowbot-实机启动与准备)。夹爪位置接口已有独立写入路径，实际握持确认仍未接入，判据见[工具操作契约](../../../动作执行契约.md#61-snowbot-工具操作与握持切换)。
 
@@ -173,7 +173,7 @@ ros2 launch bindu_runtime g1_sim.launch.py recording_mode:=normal namespace:=/bi
 
 现场配置在本机维护并同步选定版本，依据实物标定每侧`open`／`closed`（rad）、`kp`／`kd`和`max_speed`（rad/s），核对位置／速度容差和超时后才把`calibrated`设为true。是否允许未标定直接开合与实体标定完成是两项独立事实。电流记录底层反馈数值，指面夹紧力仍需标定。将现场文件传给部署工具`configure --gripper-config /绝对路径/grippers-site.json`；其他TLS、话题和写权限参数沿用现场配方。
 
-以下命令属于[旧四节点专项工具](../../integration/bindu_runtime/README.md#部署自动化)，须先按该节显式选择`BINDU_TELEOP_WORKSPACE`和ROS环境；日常PICO使用统一入口。在已经标定、允许写入且本轮获准的运动实验中，工具提供有界的开合与收尾；以下是**操作命令**，应先结束工具／手臂会话。每条命令自动取得租约、授权、续租、等待实测到位并释放后确认保持：
+以下命令属于[旧四节点专项工具](https://github.com/WXB1870/bindu/blob/32f4601e71e1aa2840766b341c537e763ef9c2d6/src/integration/bindu_runtime/README.md#部署自动化)，须先按该节显式选择`BINDU_TELEOP_WORKSPACE`和ROS环境；日常PICO使用统一入口。在已经标定、允许写入且本轮获准的运动实验中，工具提供有界的开合与收尾；以下是**操作命令**，应先结束工具／手臂会话。每条命令自动取得租约、授权、续租、等待实测到位并释放后确认保持：
 
 ```bash
 bash tools/snowbot_teleop.sh gripper --config "$BINDU_TELEOP_WORKSPACE/site-write.json" \
@@ -218,7 +218,7 @@ python3 -m tests unit test_snowbot_gripper
 
 `session_v3`使用独立位置会话与`PositionObservation`，腰部2轴及双臂14轴共用控制身份、原始期限和PAUSE。servo后台生成参考、原线程统一采样；固定保持点、采样号和会话／PAUSE序号用于停止反馈，回执本身不代表物理停稳。完整模型仍要求其他关节具备新鲜实测，不补零。头部和夹爪不归本位置会话所有。
 
-真实腰臂遥操的新装配为`session_v3`：仅发送16轴目标（左J1～7、右J1～7、腰J1～2，rad）及源身份／原期限，servo显式`target_stream`路径后台生成、统一采样。普通目标与PAUSE不依赖上一轨迹接纳；新路径的停止参考只接受正常PAUSE有效输出，过期／故障保持按失败处理。旧设备接口和曲线协议的运行分支、配置入口及专属检查均已退休。配对、动态限制和纯位置边界见[运行装配](../../integration/bindu_runtime/README.md#扫雪遥操作)。
+真实腰臂遥操的新装配为`session_v3`：仅发送16轴目标（左J1～7、右J1～7、腰J1～2，rad）及源身份／原期限，servo显式`target_stream`路径后台生成、统一采样。普通目标与PAUSE不依赖上一轨迹接纳；新路径的停止参考只接受正常PAUSE有效输出，过期／故障保持按失败处理。旧设备接口和曲线协议的运行分支、配置入口及专属检查均已退休。配对、动态限制和纯位置边界见[Snowbot 配置入口](https://github.com/WXB1870/snowbot#配置入口)。
 
 会话身份按源ROS时间纳秒及本实例前值递增，接收端以常量大小的高水位拒绝所有旧身份，包括取消但未采用的接管；不再有32个退休槽上限，换新时间戳／序号也不能复活旧身份。共享会话广告为wire 3，目标流为wire 5，必须与本版Bindu和三层成套构建；旧wire 2／4拒绝接纳。源进程重启后若ROS时间回退至接收水位之前，则安全拒绝重连，不能靠清空水位绕过；uint64耗尽亦拒绝，不回绕。源时间、原TTL、同会话sequence、PAUSE和故障锁存判据保持。
 
@@ -262,7 +262,7 @@ ros2 launch bindu_runtime snowbot_adapter.launch.py
 
 当前底层启动仍执行回位／六维清零，适配器只读设置和`bindu_guard=true`仅约束对应命令入口。待命改造、受控重新绑定及支架卸载后的恢复条件统一见[实机启动方案](../../../软件架构设计.md#832-snowbot-实机启动与准备)，未验证前不得按上层PICO流程带铲重启旧底层。
 
-原`RetInformation.header`仍是ROS发布时间。独立健康消息中的`sample`只在成功PDO交换及缓存更新后递增，`sample_age`来自底层单调时钟；失败WKC不刷新测量缓存或样本ID。适配器要求WKC相等、PDO年龄≤20 ms及成功样本在50 ms内推进，PDO时效独立于ROS header核对。`present_mask`表示实际映射，`fault_mask`来自状态字；`enable_requested_mask`为请求使能，`operation_enabled_mask`为状态字实际operation-enabled，二者不可混为一谈。各掩码使用源驱动0–19槽位布局。实测反馈和健康消息均核对实际伺服发布者身份，单一错误发布者也不能用于停稳确认。上层源和健康消息均须新鲜（≤200 ms），`ready`表示启动回位检查完成，不表示负载、机械限位或运行模式已做真机验收。后续新增的[真机最小遥操作](../../integration/bindu_runtime/README.md#snowbot-真机最小遥操作)复用此位置适配；实体夹持、六维反馈和完整PICO流程仍需另行适配，独立`../snowbot`项目未改。
+原`RetInformation.header`仍是ROS发布时间。独立健康消息中的`sample`只在成功PDO交换及缓存更新后递增，`sample_age`来自底层单调时钟；失败WKC不刷新测量缓存或样本ID。适配器要求WKC相等、PDO年龄≤20 ms及成功样本在50 ms内推进，PDO时效独立于ROS header核对。`present_mask`表示实际映射，`fault_mask`来自状态字；`enable_requested_mask`为请求使能，`operation_enabled_mask`为状态字实际operation-enabled，二者不可混为一谈。各掩码使用源驱动0–19槽位布局。实测反馈和健康消息均核对实际伺服发布者身份，单一错误发布者也不能用于停稳确认。上层源和健康消息均须新鲜（≤200 ms），`ready`表示启动回位检查完成，不表示负载、机械限位或运行模式已做真机验收。后续新增的[真机最小遥操作](https://github.com/WXB1870/bindu/blob/32f4601e71e1aa2840766b341c537e763ef9c2d6/src/integration/bindu_runtime/README.md#snowbot-真机最小遥操作)复用此位置适配；实体夹持、六维反馈和完整PICO流程仍需另行适配，独立`../snowbot`项目未改。
 
 **验证。** 首版证据在`artifacts/snowbot-adapter-2026-10-13/`。同日审查修复监视器误拒绝、部分停止失败阻断其他轴、重复超时延长停止和信号退出无法送达保持及停止中释放未撤权5项问题，并补齐接收方就绪门控；Jazzy和Ubuntu22.04/Humble各重建3个相关包，各80项模块／分层检查、11项合成ROS接口检查（含活动期间SIGINT／SIGTERM保持并等待反馈）通过，Jazzy默认launch只读检查及其他本体取消／在线流2项既有ROS回归通过。分层测试明确已声明ROS依赖的Airy模块为输入适配角色，核心禁依赖规则保留；导航运行源码未改。审查证据在`artifacts/snowbot-adapter-review-2026-10-13/`。一轮快速重启未观察到RUNNING且旧日志诊断不足，失败证据保留；联调增加端点清退等待／状态尾部及话题诊断，适配器取得控制权前新增接收方就绪门控后最终通过，长期调度与重启稳定性仍待验证。未启动原运控／EtherCAT，无真机、ARM64或带载验收；时间修正、独立看门狗与健康门控的后续验证见下段。复现接口检查须先加载两套消息／工作区，并使用新的本地结果目录：
 
@@ -330,4 +330,4 @@ ROS_DOMAIN_ID=191 ROS_LOCALHOST_ONLY=1 python3 -m tests integration position --m
 
 运动学与遥操作首版见8.5.4；交互、完整本体描述包与训练数据管线仍待建设。v3.4 输入/IK 已拆分接入，原历史工程保持只读。
 
-**手动本体选择（2026-10-11）。** 运行装配通过版本化本体配置引用URDF、具名profile、单臂/工具配置及可选位置协议映射；语义角色与硬件名称分离。Snowbot和二代轮式是独立本体。`RobotSetup`在启动节点前交叉检查模型、关节覆盖、限位、末端和测量上下文，控制/显示模型必须保持同一关节运动链，工具碰撞检查使用所选显示模型；节点再次核对同一配置指纹。活动自由度由组内具名关节推导，不以协议通道数决定QP维数；未参与求解的关节仍保持实测上下文。`PositionMapping`隔离rad/deg、方向、偏置及整包保持通道，失败反馈废弃旧捕获；传输、接管、停止及实体握持仍属于后端职责。默认遥操作入口和旧Snowbot入口共用一份装配。当前真实后端未启用，二代完整模型待核对，不因有映射文件宣称真机适配完成。配置和验证入口见[运行说明](../../integration/bindu_runtime/README.md#手动选择本体与自由度)。
+**手动本体选择（2026-10-11）。** 运行装配通过版本化本体配置引用URDF、具名profile、单臂/工具配置及可选位置协议映射；语义角色与硬件名称分离。Snowbot和二代轮式是独立本体。`RobotSetup`在启动节点前交叉检查模型、关节覆盖、限位、末端和测量上下文，控制/显示模型必须保持同一关节运动链，工具碰撞检查使用所选显示模型；节点再次核对同一配置指纹。活动自由度由组内具名关节推导，不以协议通道数决定QP维数；未参与求解的关节仍保持实测上下文。`PositionMapping`隔离rad/deg、方向、偏置及整包保持通道，失败反馈废弃旧捕获；传输、接管、停止及实体握持仍属于后端职责。默认遥操作入口和旧Snowbot入口共用一份装配。当前真实后端未启用，二代完整模型待核对，不因有映射文件宣称真机适配完成。配置和验证入口见[运行说明](../../integration/bindu_runtime/README.md#配置目录)。

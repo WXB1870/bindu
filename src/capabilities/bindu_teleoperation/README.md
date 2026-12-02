@@ -46,7 +46,7 @@ BINDU_VR_ENV="$PWD/install/local_setup.bash" bash tools/run_vr.sh \
 
 `--check` 只做配置／依赖／端口检查，第二条命令启动。电脑访问 `http://127.0.0.1:8013/`；默认头显输入只监听本机。连接真实 PICO 时需在两条命令中都增加 `--host 0.0.0.0 --cert-file /绝对路径/server.crt --key-file /绝对路径/server.key`，并确保头显信任证书、地址与主机一致。首次连通先按 [输入诊断步骤](#vr-首次连通检查) 检查；诊断和正式入口不能同时占用8012端口。
 
-统一入口以待命开始，按键与接合步骤见本文 [PICO 按键方案](#pico-按键方案) 和 [运行流程](https://github.com/WXB1870/snowbot/blob/main/运行与验证.md#日常启动)。收尾先松 Squeeze、确认保持，再 Ctrl+C。物理测试增加 `--physics` 并安装 Isaac Sim 6.2；真机改用已核实的现场配方，厂商消息、夹爪标定和反馈条件见 [现场部署](../../integration/bindu_runtime/README.md#snowbot-真机最小遥操作)。
+统一入口以待命开始，按键与接合步骤见本文 [PICO 按键方案](#pico-按键方案) 和 [运行流程](https://github.com/WXB1870/snowbot/blob/main/运行与验证.md#日常启动)。收尾先松 Squeeze、确认保持，再 Ctrl+C。物理测试增加 `--physics` 并安装 Isaac Sim 6.2；真机改用已核实的现场配方，厂商消息、夹爪标定和反馈条件见 [现场部署](https://github.com/WXB1870/snowbot#现场运行)。
 
 ## 职责与边界
 
@@ -78,7 +78,7 @@ Snowbot真机配方使用`demo.geometry_kind=none`，不再显示或检查已过
 
 `tool_input_source=vr` 由 `BimanualSession` 消费成对 `VRInput` 并完成相对映射；`ToolPoseSession` 消费上游已映射的目标，两者不重复映射。PICO使用下表；旧`v34`保留[右Trigger虚握](#vr-手柄控制右手虚握2026-10-09)。现场头显、实体夹持及面向统一工具消息的VR转接仍待验收。
 
-普通装配先用 `teleop/select_mode` 选择 `bimanual_tool`，再启动 `teleop/tool_session`；统一PICO配方由协调器管理这两步；[真机最小位置链](../../integration/bindu_runtime/README.md#snowbot-真机最小遥操作)仍需显式管理Action，仅支持位姿／Squeeze／Y。暂停／恢复用 `teleop/tool_pause`：响应只表示接纳，停稳由反馈确认，恢复需请求后的新输入。完整流程从[扫雪运行入口](../../integration/bindu_runtime/README.md#扫雪遥操作)进入。
+普通装配先用 `teleop/select_mode` 选择 `bimanual_tool`，再启动 `teleop/tool_session`；统一PICO配方由协调器管理这两步；[真机最小位置链](https://github.com/WXB1870/bindu/blob/32f4601e71e1aa2840766b341c537e763ef9c2d6/src/integration/bindu_runtime/README.md#snowbot-真机最小遥操作)仍需显式管理Action，仅支持位姿／Squeeze／Y。暂停／恢复用 `teleop/tool_pause`：响应只表示接纳，停稳由反馈确认，恢复需请求后的新输入。完整流程从[扫雪运行入口](https://github.com/WXB1870/snowbot#现场运行)进入。
 
 ## PICO 按键方案
 
@@ -274,7 +274,7 @@ PICO实体布局参考[官方OpenXR定义](https://github.com/Pico-Developer/PIC
 ROS 入口：[单臂节点](../../integration/bindu_runtime/bindu_runtime/teleop_node.py)、[工具节点](../../integration/bindu_runtime/bindu_runtime/bimanual_tool_node.py)、[VR 输入节点](../../integration/bindu_runtime/bindu_runtime/vr_input_node.py)。装配与模式配置从 [bindu_runtime](../../integration/bindu_runtime/README.md) 进入。
 
 - 输入与依赖：[VR 遥操作运行入口](#vr-遥操作运行入口)。
-- 模式与自由度：[手动选择本体与自由度](../../integration/bindu_runtime/README.md#手动选择本体与自由度)。
+- 模式与自由度：[手动选择本体与自由度](../../integration/bindu_runtime/README.md#配置目录)。
 - 单元检查：[会话](../../../tests/unit/test_teleoperation.py)、[模式](../../../tests/unit/test_teleop_modes.py)、[One Euro](../../../tests/unit/test_one_euro.py)。
 - ROS 场景：[validate_teleop.py](../../../tests/integration/validate_teleop.py)、[validate_bimanual.py](../../../tests/integration/validate_bimanual.py)，依赖对应模拟装配。
 
@@ -288,7 +288,7 @@ ROS 入口：[单臂节点](../../integration/bindu_runtime/bindu_runtime/teleop
 
 ### 遥操作专用装配与暂停
 
-`teleop_only.launch.py` 复用现有机器人 launch 和同一套单臂、双臂、模式选择及共享执行节点，不启动任务编排、导航、VLA 或感知。默认配置 [teleop_robot_deployment.json](../../integration/bindu_runtime/config/deployments/teleop_robot_deployment.json) 集中选择本体配置、输入源及后端；本体配置再引用模型、执行profile和工具。旧schema 1文件仍兼容，具体选择方式见[手动选择本体与自由度](../../integration/bindu_runtime/README.md#手动选择本体与自由度)。`vr_enabled`、`description_enabled`、`tool_display_enabled`、`single_arm_enabled`控制可选节点。`recording_mode=off`保留记录器健康节点；同时设置`recorder_enabled=false`才完全省去记录节点及其健康依赖，此时必须`recording_mode=off`。包依赖尚未拆分，停用模块时仍需安装其声明的依赖。
+`teleop_only.launch.py` 复用现有机器人 launch 和同一套单臂、双臂、模式选择及共享执行节点，不启动任务编排、导航、VLA 或感知。默认配置 [teleop_robot_deployment.json](../../integration/bindu_runtime/config/deployments/teleop_robot_deployment.json) 集中选择本体配置、输入源及后端；本体配置再引用模型、执行profile和工具。旧schema 1文件仍兼容，具体选择方式见[手动选择本体与自由度](../../integration/bindu_runtime/README.md#配置目录)。`vr_enabled`、`description_enabled`、`tool_display_enabled`、`single_arm_enabled`控制可选节点。`recording_mode=off`保留记录器健康节点；同时设置`recorder_enabled=false`才完全省去记录节点及其健康依赖，此时必须`recording_mode=off`。包依赖尚未拆分，停用模块时仍需安装其声明的依赖。
 
 在已构建并加载匹配 ROS 发行版、工作区及运动学依赖的终端运行：
 
@@ -308,7 +308,7 @@ ros2 service call /bindu_teleop/teleop/tool_pause std_srvs/srv/SetBool '{data: f
 
 `teleop/tool/display` 是独立只读观察节点发布的 JSON，频率 10 Hz：`requested` 为新鲜原始工具请求，`target` 为最近一次 QP 处理的目标，`measured` 为关节反馈经 FK 得到的工具位姿，`error` 比较后两者；没有当前有效数据时用 `null`。`mode/reason` 显示跟随、暂停中、已停稳、等待恢复输入及拒绝/结束原因，几何拒绝、限位或输入过期沿用实际错误码。`grasp_requested/grasp_applied` 表示请求与已捕获的软件约束，`physical_gripper_confirmed` 当前始终为 `null`；实体夹爪闭合确认尚未接入。位姿为配置基座坐标系下行优先 4×4 矩阵。观察节点退出不影响控制，显示客户端应在 0.6 秒无更新后标为过期；最后一帧仅作为历史显示保留。成对 VR 路径没有原始工具消息时，`requested` 为 `null`，`target` 仍来自 QP 事件。
 
-**真机接入边界。** 用户已确认位置命令，不再将速度或整段轨迹作为待选控制类型。现场位置转接需要落实关节名/顺序/单位、实际反馈、既有插值与缓冲、停止/保持及接纳状态；不重复实现已有设备插值。初始执行参考缓存的零值不是实测位置或准备动作。准备及夹爪流程的已确认需求与待接入边界见[现场转接](../../integration/bindu_runtime/README.md#831-按需装配与现场转接)。`tight=false`表示右手轴向虚握，实体夹爪开度由独立的标定与夹爪控制流程确定。
+**真机接入边界。** 用户已确认位置命令，不再将速度或整段轨迹作为待选控制类型。现场位置转接需要落实关节名/顺序/单位、实际反馈、既有插值与缓冲、停止/保持及接纳状态；不重复实现已有设备插值。初始执行参考缓存的零值不是实测位置或准备动作。准备及夹爪流程的已确认需求与待接入边界见[现场转接](../../../软件架构设计.md#831-按需装配与现场转接)。`tight=false`表示右手轴向虚握，实体夹爪开度由独立的标定与夹爪控制流程确定。
 
 **Ubuntu 22.04 / Humble。** 这是用户确认的目标，属于 [ROS 2 官方支持平台](https://raw.githubusercontent.com/ros-infrastructure/rep/master/rep-2000.rst)，默认 Python 为 3.10。部署需在目标系统重新构建消息、原生执行器与 QP，不复制 Jazzy/Python 3.12 的 `build/install`，不混入其 `PYTHONPATH`、`LD_LIBRARY_PATH` 或旧工作区。Pinocchio/Coal/Boost/EigenPy 的 Python 与 C++ 库必须使用匹配版本；若落在 Orin，还需 ARM64 构建及性能实测。仅用一种 ROS 发行版进行现场链路验收，不将跨 Jazzy/Humble 互通作为前提。跨机发送时还需核对 DDS 域/QoS 与时钟同步：当前输入/反馈时效分别为250/200 ms，时间戳偏差会造成过期拒绝；本机模拟的 `ROS_LOCALHOST_ONLY=1` 不能照搬到需要跨机发现的链路。
 

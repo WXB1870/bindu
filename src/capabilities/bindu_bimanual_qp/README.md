@@ -8,7 +8,7 @@
 
 ## 编译与运行
 
-在仓库根目录执行。需要 ROS 2／colcon、C++17、Eigen3、SIMDe，以及版本匹配的 Pinocchio／ProxSuite；wheel 安装方式及 `CMAKE_PREFIX_PATH`、`LD_LIBRARY_PATH` 设置见 [运行装配依赖准备](../../integration/bindu_runtime/README.md#依赖准备)。Humble 环境将 `jazzy` 换为 `humble`，并在加载 ROS 后设置数值依赖路径。
+在仓库根目录执行。需要 ROS 2／colcon、C++17、Eigen3、SIMDe，以及版本匹配的 Pinocchio／ProxSuite。wheel 环境见[数值依赖](#数值依赖)。Humble 环境将 `jazzy` 换为 `humble`，并在加载 ROS 后设置数值依赖路径。
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -34,6 +34,26 @@ colcon test-result --test-result-base build/bindu_bimanual_qp --verbose
 ```
 
 测试目标需构建时保持 `BUILD_TESTING` 开启并安装 ament_cmake_gtest；它使用测试模型，不发送设备命令。
+
+### 数值依赖
+
+完整装配用同一套 Pinocchio、Coal 和 OctoMap。使用锁定的 wheel 时，在仓库根目录加载 ROS 的系统 Python（Jazzy 或 Humble），再准备隔离目录。
+
+```bash
+python3 -m pip install --target artifacts/teleop-deps -r tools/requirements/requirements-teleop.txt \
+  proxsuite==0.7.3 'scipy==1.15.3; python_version < "3.11"' \
+  'scipy==1.16.3; python_version >= "3.11"'
+export BINDU_TELEOP_DEPS="$PWD/artifacts/teleop-deps"
+export BINDU_PYTHON_VERSION="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+export PYTHONPATH="$BINDU_TELEOP_DEPS/cmeel.prefix/lib/python$BINDU_PYTHON_VERSION/site-packages:$BINDU_TELEOP_DEPS${PYTHONPATH:+:$PYTHONPATH}"
+export LD_LIBRARY_PATH="$BINDU_TELEOP_DEPS/cmeel.prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export CMAKE_PREFIX_PATH="$BINDU_TELEOP_DEPS/cmeel.prefix${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+# 保持标准库优先，避免依赖目录中的旧版同名回移包遮蔽标准库。
+export PYTHONPATH="$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))'):$PYTHONPATH"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+```
+
+重新选择 wheel 环境时，给 colcon 加 `--cmake-clean-cache`，并在 `--cmake-args` 后指定 `-Dpinocchio_DIR="$BINDU_TELEOP_DEPS/cmeel.prefix/lib/cmake/pinocchio"` 与 `-Dcoal_DIR="$BINDU_TELEOP_DEPS/cmeel.prefix/lib/cmake/coal"`。旧 CMake 缓存可能加载另一套 OctoMap，导致进程退出时重复释放。每个新终端需重新加载 ROS、依赖路径和工作区。
 
 ## 职责与边界
 
