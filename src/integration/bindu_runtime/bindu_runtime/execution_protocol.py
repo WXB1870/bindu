@@ -53,9 +53,10 @@ def encode_motion(motion):
 
 
 def execution_state(engine, now, instance_id, device_backend, last_event, *,
-                    source_stamps, reference, sampled_reference=None):
+                    source_stamps, reference, sampled_reference=None, feedback=None):
     """Report the shared execution timeline alongside separately dated device measurements."""
-    fb, active = engine.feedback, engine.active
+    fb = engine.feedback if feedback is None else feedback
+    active = engine.active
     msg = ExecutionState(stamp=stamp(now), feedback_stamp=stamp(fb.stamp),
                          instance_id=instance_id, profile_hash=engine.profile.digest,
                          simulated=fb.simulated, runtime_mode=engine.runtime_mode, device_backend=device_backend,

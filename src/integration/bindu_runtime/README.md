@@ -29,4 +29,4 @@ ros2 run bindu_runtime execution --ros-args -p runtime_mode:=simulation
 
 ### 依赖准备
 
-完整任务仿真使用未设置 `BINDU_EXECUTION_ONLY` 的环境，并加载与 ROS 的 Python ABI 匹配的数值库。[数值依赖](../../capabilities/bindu_bimanual_qp/README.md#数值依赖) · [任务仿真](../../tasks/bindu_tasks/README.md#编译与运行) · [历史 G1 验证与旧四节点配方](https://github.com/WXB1870/bindu/blob/32f4601e71e1aa2840766b341c537e763ef9c2d6/src/integration/bindu_runtime/README.md#运行与专项验证)
+完整任务仿真中，`skeleton.launch.py` 默认一并启动记录器。构建完整环境时取消 `BINDU_EXECUTION_ONLY`，加载与 ROS 的 Python ABI 匹配的数值库。[数值依赖](../../capabilities/bindu_bimanual_qp/README.md#数值依赖) · [任务仿真](../../tasks/bindu_tasks/README.md#编译与运行) · [历史 G1 验证与旧四节点配方](https://github.com/WXB1870/bindu/blob/32f4601e71e1aa2840766b341c537e763ef9c2d6/src/integration/bindu_runtime/README.md#运行与专项验证)
